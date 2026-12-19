@@ -35,17 +35,9 @@
       "STREAMING": 10007,
       "STREAM_TOKEN": 10008,
       "STREAM_PORT": 10009,
-      "STREAM_DONE": 10010
-    },
-    "companionApp": {
-      "android": {
-        "apps": [
-          {
-            "package": "io.github.ealang.agentrelay"
-          }
-        ],
-        "required": true
-      }
+      "STREAM_DONE": 10010,
+      "SEND_STAMP": 10011,
+      "SEND_ERROR": 10012
     },
     "resources": {
       "media": [

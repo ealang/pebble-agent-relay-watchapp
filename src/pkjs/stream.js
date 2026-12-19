@@ -358,4 +358,4 @@ Pebble.addEventListener('appmessage', function (e) {
   }
 });
 
-module.exports = { configure: configure, enabled: enabled };
+module.exports = { configure: configure, enabled: enabled, port: port, token: token };

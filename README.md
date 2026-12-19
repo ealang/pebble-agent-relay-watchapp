@@ -7,10 +7,15 @@ Install the [pebble app](https://apps.repebble.com/69bcd8669ec641129e098dd3).
 
 Requires the companion app:
 [Agent Relay for Android](https://github.com/ealang/pebble-agent-relay-android).
+Switch on its webhook server and copy the server's token into the watchapp's
+settings.
 
 ## Using it
 
-Open the app, speak, done. The agent's reply arrives as a standard Pebble
+Open the app, speak, done. On watches that can stream their microphone
+(emery, flint, gabbro) the Android app transcribes as you speak and the text
+appears on the watch; Select sends it and Back discards it. Other watches use
+the watch's own dictation. The agent's reply arrives as a standard Pebble
 notification from Telegram. The Android app queues messages on the phone, so
 a dictation sent while offline is delivered once the phone reconnects.
 

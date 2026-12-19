@@ -1,6 +1,7 @@
 var Clay = require('@rebble/clay');
 var clayConfig = require('./config.json');
 var stream = require('./stream');
+require('./send');
 
 // Events are handled here rather than by Clay so the select's string value
 // and the toggle's boolean reach the watch as numbers.
