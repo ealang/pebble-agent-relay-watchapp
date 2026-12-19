@@ -28,7 +28,13 @@
       "TRANSCRIPT": 10000,
       "REVIEW_DELAY": 10001,
       "SENT_SCREEN": 10002,
-      "RECORDED_AT": 10003
+      "RECORDED_AT": 10003,
+      "STREAM_CMD": 10004,
+      "STREAM_TEXT": 10005,
+      "STREAM_ERROR": 10006,
+      "STREAMING": 10007,
+      "STREAM_TOKEN": 10008,
+      "STREAM_PORT": 10009
     },
     "companionApp": {
       "android": {
@@ -51,6 +57,9 @@
     "enableMultiJS": true,
     "capabilities": [
       "configurable"
+    ],
+    "usesPermissions": [
+      "WatchMicrophone"
     ]
   }
 }

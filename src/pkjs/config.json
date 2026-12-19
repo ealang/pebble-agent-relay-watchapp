@@ -36,6 +36,33 @@
     ]
   },
   {
+    "type": "section",
+    "items": [
+      {
+        "type": "heading",
+        "defaultValue": "Live transcription (prototype)"
+      },
+      {
+        "type": "text",
+        "defaultValue": "On watches that can stream their microphone, the audio goes to the companion app as you speak. Needs the companion app's listener switched on. Leave the token empty to keep the watch's own dictation."
+      },
+      {
+        "type": "input",
+        "messageKey": "STREAM_TOKEN",
+        "label": "Companion token",
+        "defaultValue": "",
+        "attributes": { "autocapitalize": "off", "autocorrect": "off", "spellcheck": "false" }
+      },
+      {
+        "type": "input",
+        "messageKey": "STREAM_PORT",
+        "label": "Companion port",
+        "defaultValue": "8911",
+        "attributes": { "type": "number" }
+      }
+    ]
+  },
+  {
     "type": "submit",
     "defaultValue": "Save"
   }

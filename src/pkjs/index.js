@@ -1,5 +1,6 @@
 var Clay = require('@rebble/clay');
 var clayConfig = require('./config.json');
+var stream = require('./stream');
 
 // Events are handled here rather than by Clay so the select's string value
 // and the toggle's boolean reach the watch as numbers.
@@ -38,8 +39,14 @@ function configurePage() {
     }
 
     delay.on('change', updateSentScreen);
-    delay.on('change', updateSave);
-    sentScreen.on('change', updateSave);
+    clayConfig.getAllItems().forEach(function (item) {
+      item.on('change', updateSave);
+      // A text field only reports a change when it loses focus; show the
+      // button as soon as something is typed.
+      if (item.config.type === 'input') {
+        item.on('input', updateSave);
+      }
+    });
     updateSentScreen();
     updateSave();
   });
@@ -60,6 +67,7 @@ function sendSettings(settings) {
   if (settings.SENT_SCREEN !== undefined) {
     message.SENT_SCREEN = settings.SENT_SCREEN ? 1 : 0;
   }
+  message.STREAMING = stream.configure(settings.STREAM_TOKEN, settings.STREAM_PORT) ? 1 : 0;
   Pebble.sendAppMessage(message, null, function (e) {
     console.log('Settings did not reach the watch: ' + JSON.stringify(e && e.error));
   });
@@ -78,4 +86,10 @@ Pebble.addEventListener('webviewclosed', function (e) {
   // by message key number, which sendSettings cannot read.
   var settings = clay.getSettings(e.response, false);
   sendSettings(settings);
+});
+
+// The watch keeps whether to stream, so it can decide before this JS is up;
+// tell it again on every start in case a save never reached it.
+Pebble.addEventListener('ready', function () {
+  Pebble.sendAppMessage({ STREAMING: stream.enabled() ? 1 : 0 }, null, function () {});
 });

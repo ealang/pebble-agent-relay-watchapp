@@ -12,6 +12,21 @@
 // Keys 1 and 2 were used by earlier builds and are not reused.
 #define PERSIST_KEY_REVIEW_DELAY 3
 #define PERSIST_KEY_SENT_SCREEN 4
+#define PERSIST_KEY_STREAMING 5
+// The microphone stream exists only in the current SDK; the older watches'
+// SDK is frozen without it, and they keep the firmware's dictation.
+#if !defined(PBL_SDK_FROZEN)
+#define STREAM_BUILD 1
+#else
+#define STREAM_BUILD 0
+#endif
+// Starting the stream is retried while the window is still sliding in, and
+// while the phone's JavaScript, which receives the audio, is still starting.
+#define STREAM_START_TRIES 12
+#define STREAM_RETRY_MS 500
+// What the watch tells the phone's JavaScript about the recording.
+#define STREAM_CMD_END 1
+#define STREAM_CMD_CANCEL 2
 #define IDLE_EXIT_MS 30000
 // How many times a transcript is sent before the phone's silence is reported.
 // The firmware gives each send 10 s for the phone's Ack.
@@ -85,6 +100,10 @@ typedef enum {
   ScreenReview,
   // Why the send failed. Any button returns to the review, to send again.
   ScreenSendFailed,
+  // The microphone is streaming to the phone, or has just finished: the
+  // status text is whatever the phone last said it heard. Select ends the
+  // recording, and exits once it has ended; Back discards it and exits.
+  ScreenStream,
 } Screen;
 
 static Screen s_screen;
@@ -139,6 +158,20 @@ static bool s_exiting;
 static const GBitmap *s_bar_icons[NUM_BUTTONS];
 
 static DictationSession *s_dictation;
+
+// Whether to stream the microphone to the phone instead of using dictation.
+// Set by the phone once a companion token is saved in the settings.
+static bool s_streaming;
+// The recording has been ended with Select; the phone's last word is final.
+static bool s_stream_ended;
+#if STREAM_BUILD
+// The stream is to be started again when the app regains focus.
+static bool s_stream_resume;
+static uint8_t s_stream_tries;
+static AppTimer *s_stream_timer;
+#endif
+// A control message, not a transcript, is in the outbox.
+static bool s_outbox_control;
 
 // The firmware's body text font for the watch's Text Size setting, as used
 // by notifications and its own dictation screen (TextStyleFont_Body). Medium
@@ -199,7 +232,8 @@ static void prv_cancel_idle(void) {
 static void prv_restart_idle(void) {
   prv_cancel_idle();
   bool idle_review = s_screen == ScreenReview && !prv_counting() && s_send != SendInFlight;
-  if (idle_review || s_screen == ScreenNoSpeech) {
+  bool idle_stream = s_screen == ScreenStream && s_stream_ended;
+  if (idle_review || idle_stream || s_screen == ScreenNoSpeech) {
     s_idle_timer = app_timer_register(IDLE_EXIT_MS, prv_idle_exit, NULL);
   }
 }
@@ -381,6 +415,10 @@ static void prv_outbox_sent(DictionaryIterator *iter, void *context) {
   if (s_exiting) {
     return;
   }
+  if (s_outbox_control) {
+    s_outbox_control = false;
+    return;
+  }
   if (s_outbox_token != s_send_token) {
     prv_stale_outbox_done();
     return;
@@ -399,6 +437,13 @@ static void prv_outbox_sent(DictionaryIterator *iter, void *context) {
 // firmware's 10 s to come up. The companion ignores a repeat.
 static void prv_outbox_failed(DictionaryIterator *iter, AppMessageResult reason, void *context) {
   if (s_exiting) {
+    return;
+  }
+  if (s_outbox_control) {
+    s_outbox_control = false;
+    if (s_screen == ScreenStream) {
+      prv_fail(ScreenDictationFailed, prv_app_message_text(reason));
+    }
     return;
   }
   if (s_outbox_token != s_send_token) {
@@ -505,6 +550,9 @@ static void prv_show_transcript(void) {
 }
 
 static void prv_start_dictation(void);
+static void prv_record(void);
+static void prv_stream_end(void);
+static void prv_stream_cancel(void);
 
 // Returns from a send failure to the review, to try again or record again.
 static void prv_leave_send_failed(void) {
@@ -555,6 +603,13 @@ static void prv_select_click(ClickRecognizerRef recognizer, void *context) {
     case ScreenNoSpeech:
       prv_exit(false);
       break;
+    case ScreenStream:
+      if (s_stream_ended) {
+        prv_exit(false);
+      } else {
+        prv_stream_end();
+      }
+      break;
     default:
       break;
   }
@@ -566,10 +621,14 @@ static void prv_back_click(ClickRecognizerRef recognizer, void *context) {
   switch (s_screen) {
     case ScreenReview:
     case ScreenNoSpeech:
-      prv_start_dictation();
+      prv_record();
       break;
     case ScreenSendFailed:
       prv_leave_send_failed();
+      break;
+    case ScreenStream:
+      prv_stream_cancel();
+      prv_exit(true);
       break;
     default:
       prv_exit(true);
@@ -673,6 +732,154 @@ static void prv_start_dictation(void) {
   }
 }
 
+// --- Microphone stream ---------------------------------------------------------
+
+// The watch streams its microphone to the phone, where the app's JavaScript
+// passes it to the companion app; what the companion has heard so far comes
+// back as text and is shown as it arrives.
+
+// Tells the phone's JavaScript the recording is over or abandoned.
+static void prv_stream_command(uint8_t command) {
+  DictionaryIterator *out;
+  if (app_message_outbox_begin(&out) != APP_MSG_OK) {
+    return;
+  }
+  dict_write_uint8(out, MESSAGE_KEY_STREAM_CMD, command);
+  if (app_message_outbox_send() == APP_MSG_OK) {
+    s_outbox_control = true;
+  }
+}
+
+#if STREAM_BUILD
+
+// The stream calls arrived in firmware 4.43; on anything older they would
+// jump off the end of the firmware's function table.
+static bool prv_stream_available(void) {
+  WatchInfoVersion v = watch_info_get_firmware_version();
+  return v.major > 4 || (v.major == 4 && v.minor >= 43);
+}
+
+static void prv_stream_cancel_timer(void) {
+  if (s_stream_timer) {
+    app_timer_cancel(s_stream_timer);
+    s_stream_timer = NULL;
+  }
+}
+
+static void prv_stream_try(void *context);
+
+// Tries again shortly, or reports why the stream cannot run.
+static void prv_stream_retry(const char *what, int code) {
+  if (s_stream_tries < STREAM_START_TRIES) {
+    s_stream_tries++;
+    s_stream_timer = app_timer_register(STREAM_RETRY_MS, prv_stream_try, NULL);
+    return;
+  }
+  static char buf[40];
+  snprintf(buf, sizeof(buf), "%s (%d)", what, code);
+  prv_fail(ScreenDictationFailed, buf);
+}
+
+static void prv_stream_started(void *context) {
+  if (s_exiting || s_screen != ScreenStream || s_stream_ended) {
+    return;
+  }
+  s_stream_tries = 0;
+  if (!strcmp(s_status_text, "Connecting...")) {
+    prv_show_status(ScreenStream, "Listening...");
+  }
+}
+
+static void prv_stream_stopped(MicStreamStopReason reason, void *context) {
+  if (s_exiting || s_screen != ScreenStream || s_stream_ended) {
+    return;
+  }
+  if (reason == MicStreamStopReasonFocusLost) {
+    // A notification took the screen; carry on when it goes.
+    s_stream_resume = true;
+    return;
+  }
+  // The phone refuses a stream until the app's JavaScript is running.
+  prv_stream_retry("Microphone stream stopped", (int) reason);
+}
+
+static void prv_stream_try(void *context) {
+  s_stream_timer = NULL;
+  if (s_exiting || s_screen != ScreenStream || s_stream_ended) {
+    return;
+  }
+  MicStreamStartResult result = mic_stream_to_phone_start(
+      (MicStreamHandlers){.started = prv_stream_started, .stopped = prv_stream_stopped}, NULL);
+  if (result == MicStreamStartOk) {
+    return;
+  }
+  if (result == MicStreamStartErrNotForeground || result == MicStreamStartErrBusy) {
+    prv_stream_retry("Microphone busy", (int) result);
+    return;
+  }
+  static char buf[40];
+  snprintf(buf, sizeof(buf), "Microphone stream failed (%d)", (int) result);
+  prv_fail(ScreenDictationFailed, buf);
+}
+
+static void prv_stream_focus(bool in_focus) {
+  if (in_focus && s_stream_resume) {
+    s_stream_resume = false;
+    s_stream_tries = 0;
+    prv_stream_try(NULL);
+  }
+}
+
+static void prv_stream_begin(void) {
+  prv_send_abandon();
+  prv_countdown_cancel();
+  prv_stream_cancel_timer();
+  s_stream_ended = false;
+  s_stream_resume = false;
+  s_stream_tries = 0;
+  prv_show_status(ScreenStream, "Connecting...");
+  prv_stream_try(NULL);
+}
+
+static void prv_stream_halt(void) {
+  prv_stream_cancel_timer();
+  s_stream_resume = false;
+  mic_stream_to_phone_stop();
+}
+
+#else
+
+static bool prv_stream_available(void) { return false; }
+static void prv_stream_begin(void) {}
+static void prv_stream_halt(void) {}
+
+#endif
+
+// Select: the recording is over, and the phone's next word is the last.
+static void prv_stream_end(void) {
+  prv_stream_halt();
+  s_stream_ended = true;
+  prv_stream_command(STREAM_CMD_END);
+  prv_render();
+}
+
+// Back: nothing is kept.
+static void prv_stream_cancel(void) {
+  prv_stream_halt();
+  if (!s_stream_ended) {
+    prv_stream_command(STREAM_CMD_CANCEL);
+  }
+}
+
+// Starts a recording, by whichever means this watch is set to use.
+static void prv_record(void) {
+  if (s_streaming && prv_stream_available()) {
+    prv_stream_begin();
+  } else {
+    prv_start_dictation();
+  }
+}
+
 // --- Settings ----------------------------------------------------------------
 
 static bool prv_review_delay_is_valid(int32_t seconds) {
@@ -680,6 +887,7 @@ static bool prv_review_delay_is_valid(int32_t seconds) {
 }
 
 static void prv_load_settings(void) {
+  s_streaming = persist_read_bool(PERSIST_KEY_STREAMING);
   if (persist_exists(PERSIST_KEY_SENT_SCREEN)) {
     s_sent_screen_enabled = persist_read_bool(PERSIST_KEY_SENT_SCREEN);
   }
@@ -695,6 +903,24 @@ static void prv_load_settings(void) {
 // only when it changed, or was never stored (so a later change of default
 // cannot override the user's choice).
 static void prv_inbox_received(DictionaryIterator *iter, void *context) {
+  Tuple *streaming = dict_find(iter, MESSAGE_KEY_STREAMING);
+  if (streaming) {
+    bool enabled = streaming->value->int32 != 0;
+    if (enabled != s_streaming) {
+      s_streaming = enabled;
+      persist_write_bool(PERSIST_KEY_STREAMING, enabled);
+    }
+  }
+  if (s_screen == ScreenStream && s_window && !s_exiting) {
+    Tuple *error = dict_find(iter, MESSAGE_KEY_STREAM_ERROR);
+    Tuple *text = dict_find(iter, MESSAGE_KEY_STREAM_TEXT);
+    if (error) {
+      prv_stream_halt();
+      prv_fail(ScreenDictationFailed, error->value->cstring);
+    } else if (text) {
+      prv_show_status(ScreenStream, text->value->cstring);
+    }
+  }
   Tuple *sent_screen = dict_find(iter, MESSAGE_KEY_SENT_SCREEN);
   if (sent_screen) {
     bool enabled = sent_screen->value->int32 != 0;
@@ -825,6 +1051,10 @@ static void prv_start(void) {
     // Our review screen replaces the system's confirmation and error dialogs.
     dictation_session_enable_confirmation(s_dictation, false);
     dictation_session_enable_error_dialogs(s_dictation, false);
+  }
+  if (s_streaming && prv_stream_available()) {
+    prv_stream_begin();
+  } else if (s_dictation) {
     prv_start_dictation();
   } else if (!connection_service_peek_pebble_app_connection()) {
     // The firmware refuses to create a session unless a phone app that
@@ -895,7 +1125,11 @@ static void prv_init(void) {
   app_message_register_inbox_received(prv_inbox_received);
   app_message_register_outbox_sent(prv_outbox_sent);
   app_message_register_outbox_failed(prv_outbox_failed);
-  app_message_open(APP_MESSAGE_INBOX_SIZE_MINIMUM, app_message_outbox_size_maximum());
+  // Room for a line of text from the phone as well as the settings.
+  app_message_open(256, app_message_outbox_size_maximum());
+#if STREAM_BUILD
+  app_focus_service_subscribe(prv_stream_focus);
+#endif
 
   if (launch_reason() == APP_LAUNCH_PHONE) {
     prv_gate_push();
@@ -905,6 +1139,7 @@ static void prv_init(void) {
 }
 
 static void prv_deinit(void) {
+  prv_stream_halt();
   if (s_dictation) {
     dictation_session_destroy(s_dictation);
   }
