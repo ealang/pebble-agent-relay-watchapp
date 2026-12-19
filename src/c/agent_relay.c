@@ -66,6 +66,8 @@ static ScrollLayer *s_scroll_layer;
 static TextLayer *s_transcript_layer;
 // Draws the footer strip and the countdown bar; see prv_footer_update.
 static Layer *s_footer_layer;
+// A microphone in the middle of the screen: listening, nothing heard yet.
+static Layer *s_mic_layer;
 // The countdown bar, and the top of the footer strip, in s_footer_layer's
 // coordinates.
 static GRect s_bar;
@@ -174,6 +176,10 @@ static DictationSession *s_dictation;
 static bool s_streaming;
 // The watch's microphone is running.
 static bool s_stream_started;
+// The newest words are kept in view; off while the user has scrolled back.
+static bool s_stream_follow;
+// The transcript is being laid out, which moves the scroll offset itself.
+static bool s_laying_out;
 // The recording has been ended with Select; the phone is finishing the text
 // and sending it, and will say when it has.
 static bool s_stream_ended;
@@ -281,7 +287,8 @@ static void prv_update_action_bar(void) {
 // The strip's text on the review screen; the countdown draws its bar above it.
 static const char *prv_footer_text(void) {
   if (s_screen == ScreenStream) {
-    return s_stream_ended ? "Sending..." : s_stream_started ? "Listening" : "Connecting...";
+    // Listening has no words for it: the microphone drawing, then the text.
+    return s_stream_ended ? "Sending..." : s_stream_started ? NULL : "Connecting...";
   }
   if (s_screen != ScreenReview) {
     return NULL;
@@ -306,6 +313,8 @@ static void prv_render(void) {
   layer_set_hidden(action_bar_layer_get_layer(s_action_bar), !review);
   layer_set_hidden(s_footer_layer, !review);
   layer_mark_dirty(s_footer_layer);
+  layer_set_hidden(s_mic_layer, !(s_screen == ScreenStream && s_stream_started &&
+                                  !s_stream_ended && s_transcript[0] == '\0'));
   prv_update_action_bar();
   prv_restart_idle();
 }
@@ -341,8 +350,15 @@ static void prv_pause_review(void) {
 // Also reached by a touch drag, which moves the content without any click:
 // that stops a countdown, and resets the idle timeout, like Up/Down do.
 static void prv_scroll_offset_changed(ScrollLayer *scroll_layer, void *context) {
-  if (scroll_layer_get_content_offset(scroll_layer).y != 0) {
+  GPoint offset = scroll_layer_get_content_offset(scroll_layer);
+  if (offset.y != 0) {
     prv_pause_review();
+  }
+  if (s_screen == ScreenStream && !s_laying_out) {
+    // Scrolled back, the text stays put as more arrives; back at the end,
+    // it follows again.
+    int16_t visible_h = layer_get_bounds(scroll_layer_get_layer(scroll_layer)).size.h;
+    s_stream_follow = offset.y + scroll_layer_get_content_size(scroll_layer).h <= visible_h;
   }
   prv_restart_idle();
   prv_update_action_bar();
@@ -557,6 +573,20 @@ static void prv_footer_update(Layer *layer, GContext *ctx) {
 #endif
 }
 
+// A capsule in a cradle on a stand, centred on the screen.
+static void prv_mic_update(Layer *layer, GContext *ctx) {
+  GPoint c = grect_center_point(&GRect(0, 0, layer_get_bounds(layer).size.w,
+                                       layer_get_bounds(layer).size.h));
+  graphics_context_set_fill_color(ctx, GColorBlack);
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_context_set_stroke_width(ctx, 3);
+  graphics_fill_rect(ctx, GRect(c.x - 8, c.y - 24, 16, 30), 8, GCornersAll);
+  graphics_draw_arc(ctx, GRect(c.x - 14, c.y - 16, 28, 28), GOvalScaleModeFitCircle,
+                    DEG_TO_TRIGANGLE(90), DEG_TO_TRIGANGLE(270));
+  graphics_draw_line(ctx, GPoint(c.x, c.y + 12), GPoint(c.x, c.y + 21));
+  graphics_draw_line(ctx, GPoint(c.x - 7, c.y + 21), GPoint(c.x + 7, c.y + 21));
+}
+
 static void prv_bar_tick(void *context) {
   if (prv_bar_elapsed_ms() >= s_bar_total_ms) {
     s_bar_timer = NULL;
@@ -574,9 +604,17 @@ static void prv_countdown_start(uint32_t total_ms) {
   prv_render();
 }
 
-// Lays out the transcript in the scrollable area, scrolled to its start or
-// to its end.
-static void prv_layout_transcript(bool at_end) {
+typedef enum {
+  ScrollToStart,
+  ScrollToEnd,
+  // Where it was, as far as the new text allows.
+  ScrollKept,
+} ScrollTo;
+
+// Lays out the transcript in the scrollable area.
+static void prv_layout_transcript(ScrollTo scroll_to) {
+  s_laying_out = true;
+  int16_t kept = scroll_layer_get_content_offset(s_scroll_layer).y;
   text_layer_set_text(s_transcript_layer, s_transcript);
 
   // The firmware measures text within the layer's current bounds, so grow the
@@ -594,17 +632,20 @@ static void prv_layout_transcript(bool at_end) {
   text_layer_set_size(s_transcript_layer, content);
   scroll_layer_set_content_size(s_scroll_layer, GSize(content.w, scroll_h));
   int16_t visible_h = layer_get_bounds(scroll_layer_get_layer(s_scroll_layer)).size.h;
-  int16_t offset = 0;
-  if (at_end && scroll_h > visible_h) {
+  int16_t end = 0;
+  if (scroll_h > visible_h) {
     // Round screens scroll by whole pages; the last one holds the end.
-    offset = PBL_IF_ROUND_ELSE(-((scroll_h - 1) / visible_h) * visible_h, visible_h - scroll_h);
+    end = PBL_IF_ROUND_ELSE(-((scroll_h - 1) / visible_h) * visible_h, visible_h - scroll_h);
   }
+  int16_t offset = scroll_to == ScrollToStart ? 0
+                   : scroll_to == ScrollToEnd || kept < end ? end : kept;
   scroll_layer_set_content_offset(s_scroll_layer, GPoint(0, offset), false);
+  s_laying_out = false;
 }
 
 // Shows the review of a finished transcript.
 static void prv_show_transcript(void) {
-  prv_layout_transcript(false);
+  prv_layout_transcript(ScrollToStart);
   prv_set_screen(ScreenReview);
 }
 
@@ -637,7 +678,6 @@ static void prv_leave_send_failed(void) {
 static void prv_scroll_click(ClickRecognizerRef recognizer, ClickHandler scroll) {
   switch (s_screen) {
     case ScreenStream:
-      // The next words from the phone bring the end back into view.
       scroll(recognizer, s_scroll_layer);
       return;
     case ScreenReview:
@@ -915,8 +955,9 @@ static void prv_stream_begin(void) {
   s_stream_ended = false;
   s_stream_resume = false;
   s_stream_tries = 0;
+  s_stream_follow = true;
   s_transcript[0] = '\0';
-  prv_layout_transcript(false);
+  prv_layout_transcript(ScrollToStart);
   prv_set_screen(ScreenStream);
   prv_stream_try(NULL);
 }
@@ -955,7 +996,7 @@ static void prv_stream_cancel(void) {
 // What the phone has heard so far.
 static void prv_stream_text(const char *text) {
   prv_set_transcript(text);
-  prv_layout_transcript(true);
+  prv_layout_transcript(s_stream_follow ? ScrollToEnd : ScrollKept);
   prv_render();
 }
 
@@ -1119,6 +1160,11 @@ static void prv_window_load(Window *window) {
   layer_set_hidden(s_footer_layer, true);
   layer_add_child(root, s_footer_layer);
 
+  s_mic_layer = layer_create(bounds);
+  layer_set_update_proc(s_mic_layer, prv_mic_update);
+  layer_set_hidden(s_mic_layer, true);
+  layer_add_child(root, s_mic_layer);
+
   s_icon_check = gbitmap_create_with_resource(RESOURCE_ID_ICON_CHECK);
   s_icon_up = gbitmap_create_with_resource(RESOURCE_ID_ICON_UP);
   s_icon_down = gbitmap_create_with_resource(RESOURCE_ID_ICON_DOWN);
@@ -1141,6 +1187,7 @@ static void prv_window_unload(Window *window) {
   gbitmap_destroy(s_icon_check);
   gbitmap_destroy(s_icon_up);
   gbitmap_destroy(s_icon_down);
+  layer_destroy(s_mic_layer);
   layer_destroy(s_footer_layer);
   text_layer_destroy(s_transcript_layer);
   scroll_layer_destroy(s_scroll_layer);
