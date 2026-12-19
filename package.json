@@ -34,7 +34,8 @@
       "STREAM_ERROR": 10006,
       "STREAMING": 10007,
       "STREAM_TOKEN": 10008,
-      "STREAM_PORT": 10009
+      "STREAM_PORT": 10009,
+      "STREAM_DONE": 10010
     },
     "companionApp": {
       "android": {

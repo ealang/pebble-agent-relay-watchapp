@@ -100,9 +100,10 @@ typedef enum {
   ScreenReview,
   // Why the send failed. Any button returns to the review, to send again.
   ScreenSendFailed,
-  // The microphone is streaming to the phone, or has just finished: the
-  // status text is whatever the phone last said it heard. Select ends the
-  // recording, and exits once it has ended; Back discards it and exits.
+  // The microphone is streaming to the phone. It looks like the review: the
+  // text is what the phone has heard so far, kept scrolled to its end, and
+  // the footer says whether it is listening. Select ends the recording, and
+  // the phone sends what it heard; Back discards it and exits.
   ScreenStream,
 } Screen;
 
@@ -162,7 +163,10 @@ static DictationSession *s_dictation;
 // Whether to stream the microphone to the phone instead of using dictation.
 // Set by the phone once a companion token is saved in the settings.
 static bool s_streaming;
-// The recording has been ended with Select; the phone's last word is final.
+// The watch's microphone is running.
+static bool s_stream_started;
+// The recording has been ended with Select; the phone is finishing the text
+// and sending it, and will say when it has.
 static bool s_stream_ended;
 #if STREAM_BUILD
 // The stream is to be started again when the app regains focus.
@@ -255,7 +259,8 @@ static void prv_set_bar_icon(ButtonId button, const GBitmap *icon) {
 // all, since every button there only stops it. Otherwise Up/Down arrows
 // appear when there is more text that way.
 static void prv_update_action_bar(void) {
-  bool can_send = s_screen == ScreenReview && s_send == SendNotSent;
+  bool can_send = (s_screen == ScreenReview && s_send == SendNotSent) ||
+                  (s_screen == ScreenStream && !s_stream_ended);
   prv_set_bar_icon(BUTTON_ID_SELECT, can_send ? s_icon_check : NULL);
   GPoint offset = scroll_layer_get_content_offset(s_scroll_layer);
   int16_t visible_h = layer_get_bounds(scroll_layer_get_layer(s_scroll_layer)).size.h;
@@ -266,6 +271,9 @@ static void prv_update_action_bar(void) {
 
 // The strip's text on the review screen; the countdown draws its bar above it.
 static const char *prv_footer_text(void) {
+  if (s_screen == ScreenStream) {
+    return s_stream_ended ? "Sending..." : s_stream_started ? "Listening" : "Connecting...";
+  }
   if (s_screen != ScreenReview) {
     return NULL;
   }
@@ -283,7 +291,7 @@ static const char *prv_footer_text(void) {
 // Brings the window into line with the state. Nothing else touches what the
 // layers show, so every transition is a state change followed by this.
 static void prv_render(void) {
-  bool review = s_screen == ScreenReview;
+  bool review = s_screen == ScreenReview || s_screen == ScreenStream;
   layer_set_hidden(text_layer_get_layer(s_status_layer), review);
   layer_set_hidden(scroll_layer_get_layer(s_scroll_layer), !review);
   layer_set_hidden(action_bar_layer_get_layer(s_action_bar), !review);
@@ -530,8 +538,9 @@ static void prv_countdown_start(uint32_t total_ms) {
   prv_render();
 }
 
-// Lays out the transcript in the scrollable area and shows the review.
-static void prv_show_transcript(void) {
+// Lays out the transcript in the scrollable area, scrolled to its start or
+// to its end.
+static void prv_layout_transcript(bool at_end) {
   text_layer_set_text(s_transcript_layer, s_transcript);
 
   // The firmware measures text within the layer's current bounds, so grow the
@@ -548,8 +557,33 @@ static void prv_show_transcript(void) {
   content.h += s_line_height / 2;  // room for the last line's descenders
   text_layer_set_size(s_transcript_layer, content);
   scroll_layer_set_content_size(s_scroll_layer, GSize(content.w, scroll_h));
-  scroll_layer_set_content_offset(s_scroll_layer, GPointZero, false);
+  int16_t visible_h = layer_get_bounds(scroll_layer_get_layer(s_scroll_layer)).size.h;
+  int16_t offset = 0;
+  if (at_end && scroll_h > visible_h) {
+    // Round screens scroll by whole pages; the last one holds the end.
+    offset = PBL_IF_ROUND_ELSE(-((scroll_h - 1) / visible_h) * visible_h, visible_h - scroll_h);
+  }
+  scroll_layer_set_content_offset(s_scroll_layer, GPoint(0, offset), false);
+}
+
+// Shows the review of a finished transcript.
+static void prv_show_transcript(void) {
+  prv_layout_transcript(false);
   prv_set_screen(ScreenReview);
+}
+
+// Copies text into the transcript; if it is too long, its end is kept, cut
+// between characters.
+static void prv_set_transcript(const char *text) {
+  size_t length = strlen(text);
+  if (length > TRANSCRIPT_MAX - 1) {
+    text += length - (TRANSCRIPT_MAX - 1);
+    while ((*text & 0xC0) == 0x80) {
+      text++;
+    }
+  }
+  strncpy(s_transcript, text, TRANSCRIPT_MAX - 1);
+  s_transcript[TRANSCRIPT_MAX - 1] = '\0';
 }
 
 static void prv_start_dictation(void);
@@ -566,6 +600,10 @@ static void prv_leave_send_failed(void) {
 // countdown they only stop it.
 static void prv_scroll_click(ClickRecognizerRef recognizer, ClickHandler scroll) {
   switch (s_screen) {
+    case ScreenStream:
+      // The next words from the phone bring the end back into view.
+      scroll(recognizer, s_scroll_layer);
+      return;
     case ScreenReview:
       // During the countdown this pauses it and scrolls in the same press.
       prv_pause_review();
@@ -607,9 +645,8 @@ static void prv_select_click(ClickRecognizerRef recognizer, void *context) {
       prv_exit(false);
       break;
     case ScreenStream:
-      if (s_stream_ended) {
-        prv_exit(false);
-      } else {
+      // Once ended, the phone's answer is what closes the screen.
+      if (!s_stream_ended) {
         prv_stream_end();
       }
       break;
@@ -788,15 +825,16 @@ static void prv_stream_started(void *context) {
     return;
   }
   s_stream_tries = 0;
-  if (!strcmp(s_status_text, "Connecting...")) {
-    prv_show_status(ScreenStream, "Listening...");
-  }
+  s_stream_started = true;
+  prv_render();
 }
 
 static void prv_stream_stopped(MicStreamStopReason reason, void *context) {
   if (s_exiting || s_screen != ScreenStream || s_stream_ended) {
     return;
   }
+  s_stream_started = false;
+  prv_render();
   if (reason == MicStreamStopReasonFocusLost) {
     // A notification took the screen; carry on when it goes.
     s_stream_resume = true;
@@ -837,10 +875,13 @@ static void prv_stream_begin(void) {
   prv_send_abandon();
   prv_countdown_cancel();
   prv_stream_cancel_timer();
+  s_stream_started = false;
   s_stream_ended = false;
   s_stream_resume = false;
   s_stream_tries = 0;
-  prv_show_status(ScreenStream, "Connecting...");
+  s_transcript[0] = '\0';
+  prv_layout_transcript(false);
+  prv_set_screen(ScreenStream);
   prv_stream_try(NULL);
 }
 
@@ -858,20 +899,41 @@ static void prv_stream_halt(void) {}
 
 #endif
 
-// Select: the recording is over, and the phone's next word is the last.
+// Select: the recording is over. The phone finishes the text, sends it, and
+// answers with STREAM_DONE; see prv_stream_done.
 static void prv_stream_end(void) {
   prv_stream_halt();
+  s_stream_started = false;
   s_stream_ended = true;
   prv_stream_command(STREAM_CMD_END);
   prv_render();
 }
 
-// Back: nothing is kept.
+// Back: nothing is kept. After Select this still stops the send, if the
+// phone has not finished the text yet.
 static void prv_stream_cancel(void) {
   prv_stream_halt();
-  if (!s_stream_ended) {
-    prv_stream_command(STREAM_CMD_CANCEL);
+  prv_stream_command(STREAM_CMD_CANCEL);
+}
+
+// What the phone has heard so far.
+static void prv_stream_text(const char *text) {
+  prv_set_transcript(text);
+  prv_layout_transcript(true);
+  prv_render();
+}
+
+// The phone has the finished text and has queued it to be sent: the same
+// short vibe and exit as a send chosen with Select. If it heard nothing,
+// nothing was sent.
+static void prv_stream_done(const char *text) {
+  prv_stream_halt();
+  if (prv_is_blank(text)) {
+    prv_no_speech();
+    return;
   }
+  vibes_short_pulse();
+  prv_exit(false);
 }
 
 // Starts a recording, by whichever means this watch is set to use.
@@ -916,12 +978,15 @@ static void prv_inbox_received(DictionaryIterator *iter, void *context) {
   }
   if (s_screen == ScreenStream && s_window && !s_exiting) {
     Tuple *error = dict_find(iter, MESSAGE_KEY_STREAM_ERROR);
+    Tuple *done = dict_find(iter, MESSAGE_KEY_STREAM_DONE);
     Tuple *text = dict_find(iter, MESSAGE_KEY_STREAM_TEXT);
     if (error) {
       prv_stream_halt();
       prv_fail(ScreenDictationFailed, error->value->cstring);
+    } else if (done) {
+      prv_stream_done(done->value->cstring);
     } else if (text) {
-      prv_show_status(ScreenStream, text->value->cstring);
+      prv_stream_text(text->value->cstring);
     }
   }
   Tuple *sent_screen = dict_find(iter, MESSAGE_KEY_SENT_SCREEN);
@@ -1128,8 +1193,8 @@ static void prv_init(void) {
   app_message_register_inbox_received(prv_inbox_received);
   app_message_register_outbox_sent(prv_outbox_sent);
   app_message_register_outbox_failed(prv_outbox_failed);
-  // Room for a line of text from the phone as well as the settings.
-  app_message_open(256, app_message_outbox_size_maximum());
+  // Room for the text so far from the phone; the settings need far less.
+  app_message_open(STREAM_BUILD ? TRANSCRIPT_MAX + 64 : 256, app_message_outbox_size_maximum());
 #if STREAM_BUILD
   app_focus_service_subscribe(prv_stream_focus);
 #endif
