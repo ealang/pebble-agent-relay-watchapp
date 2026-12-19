@@ -20,6 +20,7 @@ var MAX_WAITING = 100;
 // What the watch has room to show, in bytes of UTF-8; longer text loses its
 // beginning.
 var MAX_TEXT = 500;
+var UNREACHABLE = 'Cannot reach the phone app. Is its server on?';
 var CMD_END = 1;
 var CMD_CANCEL = 2;
 
@@ -183,40 +184,16 @@ function touch() {
   }, IDLE_MS);
 }
 
-// The WebSocket did not work. Whether plain HTTP reaches the companion says
-// if it is the socket or the address that is refused.
-function reportUnreachable(what) {
-  var settled = false;
-  var report = function (http) {
-    if (!settled) {
-      settled = true;
-      fail(what + '. HTTP: ' + http);
-    }
-  };
-  try {
-    var xhr = new XMLHttpRequest();
-    xhr.open('GET', 'http://127.0.0.1:' + port() + '/stream');
-    xhr.setRequestHeader('Authorization', 'Bearer ' + token());
-    xhr.timeout = 4000;
-    xhr.onload = function () { report(String(xhr.status)); };
-    xhr.onerror = function () { report('failed'); };
-    xhr.ontimeout = function () { report('timed out'); };
-    xhr.send();
-  } catch (e) {
-    report('threw ' + e);
-  }
-}
-
 function open() {
   if (typeof WebSocket === 'undefined') {
-    reportUnreachable('No WebSocket here');
+    fail('This Pebble app cannot stream audio');
     return;
   }
   var mine;
   try {
     mine = new WebSocket('ws://127.0.0.1:' + port() + '/stream');
   } catch (e) {
-    reportUnreachable('WebSocket threw ' + e);
+    fail(UNREACHABLE);
     return;
   }
   socket = mine;
@@ -281,7 +258,7 @@ function open() {
       return;
     }
     if (!opened) {
-      reportUnreachable('WebSocket did not open (' + event.code + ')');
+      fail(UNREACHABLE);
     } else {
       fail('Lost the phone app (' + event.code + ')');
     }
