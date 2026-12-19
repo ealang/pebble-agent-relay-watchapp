@@ -84,7 +84,13 @@ Pebble.addEventListener('webviewclosed', function (e) {
   // getSettings also stores the values for generateUrl. The second argument
   // asks for the raw, name-keyed values: the default return value is keyed
   // by message key number, which sendSettings cannot read.
-  var settings = clay.getSettings(e.response, false);
+  var raw = clay.getSettings(e.response, false);
+  // Each raw value is wrapped as { value: ... }.
+  var settings = {};
+  Object.keys(raw).forEach(function (key) {
+    var item = raw[key];
+    settings[key] = item && typeof item === 'object' ? item.value : item;
+  });
   sendSettings(settings);
 });
 
