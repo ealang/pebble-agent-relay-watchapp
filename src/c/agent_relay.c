@@ -441,7 +441,10 @@ static void prv_outbox_failed(DictionaryIterator *iter, AppMessageResult reason,
   }
   if (s_outbox_control) {
     s_outbox_control = false;
-    if (s_screen == ScreenStream) {
+    // The message goes to the app's JavaScript and to the companion app; a
+    // companion that does not know it rejects it, which says nothing about
+    // whether the JavaScript, which it was for, has it.
+    if (s_screen == ScreenStream && reason != APP_MSG_SEND_REJECTED) {
       prv_fail(ScreenDictationFailed, prv_app_message_text(reason));
     }
     return;
