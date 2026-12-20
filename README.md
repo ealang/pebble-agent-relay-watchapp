@@ -1,12 +1,12 @@
-# Agent Relay Legacy
+# Agent Relay (system dictation)
 
 Dictate a message on a Pebble and send the transcript to a webhook. This
 version uses Pebble's system dictation, not microphone streaming. It has
-its own watchapp ID and settings, so it can run alongside Agent Relay.
+its own watchapp ID and settings, so it can run alongside the streaming version of Agent Relay.
 
 ## Setup
 
-Install the Legacy `.pbw` and open **Agent Relay Legacy** settings in the
+Install the `legacy` branch’s `.pbw` and open **Agent Relay** settings in the
 Pebble phone app. Choose a destination:
 
 - **[Agent Relay for Android](https://github.com/ealang/pebble-agent-relay-android):**

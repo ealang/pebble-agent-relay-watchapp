@@ -10,7 +10,7 @@
     "@rebble/clay": "^1.0.8"
   },
   "pebble": {
-    "displayName": "Agent Relay Legacy",
+    "displayName": "Agent Relay",
     "uuid": "82cee287-92d2-494a-9445-6cf1fb71a38e",
     "sdkVersion": "3",
     "targetPlatforms": [

@@ -1,7 +1,7 @@
 [
   {
     "type": "heading",
-    "defaultValue": "Agent Relay Legacy",
+    "defaultValue": "Agent Relay",
     "size": 3
   },
   {
@@ -15,7 +15,7 @@
         "type": "input",
         "messageKey": "WEBHOOK_URL",
         "label": "Webhook URL",
-        "description": "Use the default for Agent Relay on this phone, or enter a trusted HTTPS endpoint.",
+        "description": "Enter the webhook URL for Agent Relay on the phone.",
         "defaultValue": "http://127.0.0.1:8911/index",
         "attributes": { "type": "url", "autocapitalize": "off", "autocorrect": "off", "spellcheck": "false" }
       },
@@ -23,7 +23,7 @@
         "type": "input",
         "messageKey": "WEBHOOK_TOKEN",
         "label": "Bearer header",
-        "description": "Paste the full header value from Agent Relay, including Bearer. Leave blank for no authentication.",
+        "description": "Paste the full header value from Agent Relay, including Bearer.",
         "defaultValue": "",
         "attributes": { "type": "text", "placeholder": "Bearer <token>", "autocomplete": "off", "autocapitalize": "off", "autocorrect": "off", "spellcheck": "false" }
       }
