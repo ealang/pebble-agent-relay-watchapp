@@ -1,28 +1,61 @@
-# Agent Relay
+# Agent Relay Legacy
 
-A streamlined Pebble watchapp for sending a dictated message to a single AI
-agent over Telegram. Inspired by the [Pebble Index](https://repebble.com/index).
+Dictate a message on a Pebble and send the transcript to a webhook. This
+version uses Pebble's system dictation, not microphone streaming. It has
+its own watchapp ID and settings, so it can run alongside Agent Relay.
 
-Install the [pebble app](https://apps.repebble.com/69bcd8669ec641129e098dd3).
+## Setup
 
-Requires the companion app:
-[Agent Relay for Android](https://github.com/ealang/pebble-agent-relay-android).
+Install the Legacy `.pbw` and open **Agent Relay Legacy** settings in the
+Pebble phone app. Choose a destination:
+
+- **[Agent Relay for Android](https://github.com/ealang/pebble-agent-relay-android):**
+  enable its webhook server. Keep `http://127.0.0.1:8911/index` unless you
+  changed the port, and enter the server's bearer token.
+- **Another webhook:** use its full HTTPS URL. Leave the token blank if the
+  endpoint does not require bearer authentication. HTTP is allowed only
+  for a server on the phone itself.
+
+Set the URL before the token. Editing the URL clears the token. Save the
+settings. The URL and token stay in the phone app's local settings and
+are not copied to the watch. System dictation must work on the paired phone;
+the Agent Relay Android app is optional.
 
 ## Using it
 
-Open the app, speak, done. The agent's reply arrives as a standard Pebble
-notification from Telegram. The Android app queues messages on the phone, so
-a dictation sent while offline is delivered once the phone reconnects.
+Open the watchapp and dictate. By default the message goes out after a
+two-second review. Up or Down stops the countdown and scrolls. Select sends
+immediately. Back starts a new dictation; it cannot recall a pending POST.
 
-## Building
+In settings you can change the delay, skip review, or require Select for
+every send. Automatic sends can leave the transcript on screen. A short
+vibration means the webhook accepted the message, not that a downstream
+service delivered it. On a send error, press a button to return to review.
+Select retries the same transcript.
 
-Requires the [Pebble SDK](https://developer.repebble.com/sdk/) 4.33 or later:
+## Webhook contract
+
+The phone sends a POST with `Content-Type: application/x-www-form-urlencoded`
+and, if configured, `Authorization: Bearer <token>`. The form fields are:
+
+- `transcription`: the dictated text
+- `recordedAt`: capture time in Unix milliseconds, with one-second precision
+- `client`: `pebble-watch`
+
+Return HTTP 2xx within eight seconds to acknowledge receipt. The response
+body is ignored. A timeout does not prove the request failed. Receivers
+should deduplicate retries using the client, timestamp and text.
+
+## Building and testing
+
+With the [Pebble SDK](https://developer.repebble.com/sdk/) and Node.js:
 
 ```
-npm install
+npm ci
 pebble build
+node --test
 pebble install --phone <phone-ip>
 ```
 
-Targets every platform with a microphone (basalt, chalk, diorite, emery,
-flint, gabbro).
+The tests run the built phone JavaScript with simulated watch and HTTP
+events. The bundle targets basalt, chalk, diorite, emery, flint and gabbro.

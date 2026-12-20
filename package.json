@@ -10,8 +10,8 @@
     "@rebble/clay": "^1.0.8"
   },
   "pebble": {
-    "displayName": "Agent Relay",
-    "uuid": "c0b48501-a0da-4fbb-9013-a4ea68dc6165",
+    "displayName": "Agent Relay Legacy",
+    "uuid": "82cee287-92d2-494a-9445-6cf1fb71a38e",
     "sdkVersion": "3",
     "targetPlatforms": [
       "basalt",
@@ -28,17 +28,11 @@
       "TRANSCRIPT": 10000,
       "REVIEW_DELAY": 10001,
       "SENT_SCREEN": 10002,
-      "RECORDED_AT": 10003
-    },
-    "companionApp": {
-      "android": {
-        "apps": [
-          {
-            "package": "io.github.ealang.agentrelay"
-          }
-        ],
-        "required": true
-      }
+      "RECORDED_AT": 10003,
+      "WEBHOOK_URL": 10004,
+      "WEBHOOK_TOKEN": 10005,
+      "SEND_STAMP": 10011,
+      "SEND_ERROR": 10012
     },
     "resources": {
       "media": [

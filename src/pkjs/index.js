@@ -1,5 +1,6 @@
 var Clay = require('@rebble/clay');
 var clayConfig = require('./config.json');
+var post = require('./send');
 
 // Events are handled here rather than by Clay so the select's string value
 // and the toggle's boolean reach the watch as numbers.
@@ -19,6 +20,8 @@ function configurePage() {
   clayConfig.on(clayConfig.EVENTS.AFTER_BUILD, function () {
     var delay = clayConfig.getItemByMessageKey('REVIEW_DELAY');
     var sentScreen = clayConfig.getItemByMessageKey('SENT_SCREEN');
+    var url = clayConfig.getItemByMessageKey('WEBHOOK_URL');
+    var token = clayConfig.getItemByMessageKey('WEBHOOK_TOKEN');
     var save = clayConfig.getItemsByType('submit')[0];
     var opened = JSON.stringify(clayConfig.serialize());
 
@@ -37,45 +40,58 @@ function configurePage() {
       }
     }
 
+    // Never carry a saved bearer token over to a different destination.
+    url.on('input', function () { token.set(''); });
     delay.on('change', updateSentScreen);
-    delay.on('change', updateSave);
-    sentScreen.on('change', updateSave);
+    clayConfig.getAllItems().forEach(function (item) {
+      item.on('change', updateSave);
+      // A text field only reports a change when it loses focus; show the
+      // button as soon as something is typed.
+      if (item.config.type === 'input') {
+        item.on('input', updateSave);
+      }
+    });
     updateSentScreen();
     updateSave();
   });
 }
 
-// Push the settings to the watch, which persists them. A failed push is only
-// logged: the settings page has already closed, so there is no UI to show an
-// error in. The firmware Nacks a push while the watchapp is not running, so
-// a save made after backing out of the watchapp's gate screen is lost on the
-// watch side; opening the settings page again launches the app and a new
-// save reaches it.
-function sendSettings(settings) {
-  var seconds = parseInt(settings.REVIEW_DELAY, 10);
-  if (isNaN(seconds)) {
-    seconds = 2;
+// Clay stores the form on the phone. Only the review preferences go to the
+// watch. Repeat on startup in case the watch was closed when the user saved.
+function savedSettings() {
+  try {
+    return JSON.parse(localStorage.getItem('clay-settings')) || {};
+  } catch (e) {
+    return {};
   }
-  var message = { REVIEW_DELAY: seconds };
-  if (settings.SENT_SCREEN !== undefined) {
-    message.SENT_SCREEN = settings.SENT_SCREEN ? 1 : 0;
-  }
-  Pebble.sendAppMessage(message, null, function (e) {
-    console.log('Settings did not reach the watch: ' + JSON.stringify(e && e.error));
-  });
 }
+
+function sendSettings() {
+  var settings = savedSettings();
+  if (settings.REVIEW_DELAY === undefined) return;
+  var message = {
+    REVIEW_DELAY: parseInt(settings.REVIEW_DELAY, 10),
+    SENT_SCREEN: settings.SENT_SCREEN ? 1 : 0
+  };
+  Pebble.sendAppMessage(message, null, function () {});
+}
+
+Pebble.addEventListener('ready', sendSettings);
 
 Pebble.addEventListener('showConfiguration', function () {
   Pebble.openURL(clay.generateUrl());
 });
 
 Pebble.addEventListener('webviewclosed', function (e) {
-  if (!e || !e.response) {
-    return;
+  if (!e || !e.response) return;
+  // getSettings also saves the unwrapped values in clay-settings.
+  clay.getSettings(e.response, false);
+  sendSettings();
+});
+
+Pebble.addEventListener('appmessage', function (e) {
+  var payload = e && e.payload;
+  if (payload && payload.TRANSCRIPT !== undefined && payload.RECORDED_AT !== undefined) {
+    post(String(payload.TRANSCRIPT), Number(payload.RECORDED_AT), savedSettings());
   }
-  // getSettings also stores the values for generateUrl. The second argument
-  // asks for the raw, name-keyed values: the default return value is keyed
-  // by message key number, which sendSettings cannot read.
-  var settings = clay.getSettings(e.response, false);
-  sendSettings(settings);
 });

@@ -1,12 +1,33 @@
 [
   {
     "type": "heading",
-    "defaultValue": "Agent Relay",
+    "defaultValue": "Agent Relay Legacy",
     "size": 3
   },
   {
     "type": "text",
-    "defaultValue": "Dictates a message and hands it to the companion app for delivery."
+    "defaultValue": "Use Pebble dictation to send text to a webhook."
+  },
+  {
+    "type": "section",
+    "items": [
+      {
+        "type": "input",
+        "messageKey": "WEBHOOK_URL",
+        "label": "Webhook URL",
+        "description": "Use the default for Agent Relay on this phone, or enter a trusted HTTPS endpoint.",
+        "defaultValue": "http://127.0.0.1:8911/index",
+        "attributes": { "type": "url", "autocapitalize": "off", "autocorrect": "off", "spellcheck": "false" }
+      },
+      {
+        "type": "input",
+        "messageKey": "WEBHOOK_TOKEN",
+        "label": "Bearer token",
+        "description": "Required for Agent Relay. Leave blank for a webhook without authentication. Changing the URL clears the token.",
+        "defaultValue": "",
+        "attributes": { "type": "password", "autocomplete": "off", "autocapitalize": "off", "autocorrect": "off", "spellcheck": "false" }
+      }
+    ]
   },
   {
     "type": "section",
@@ -15,7 +36,7 @@
         "type": "select",
         "messageKey": "REVIEW_DELAY",
         "label": "Send after",
-        "description": "How long the transcript stays on the review screen before it is sent. Pressing any button on the watch cancels the countdown.",
+        "description": "How long the transcript stays on the review screen before it is sent. Up or Down pauses the countdown. Select sends immediately. Back starts over.",
         "defaultValue": "2",
         "options": [
           { "label": "Immediately, no review", "value": "0" },

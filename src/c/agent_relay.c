@@ -16,6 +16,8 @@
 // How many times a transcript is sent before the phone's silence is reported.
 // The firmware gives each send 10 s for the phone's Ack.
 #define SEND_ATTEMPTS 2
+// The phone has the transcript; allow time for the webhook and its reply.
+#define SEND_ANSWER_MS 15000
 // The footer is a black strip along the bottom of the review screen:
 // "Not yet sent", "Sending..." or "Sent".
 #define FOOTER_HEIGHT 20
@@ -90,8 +92,8 @@ typedef enum {
 static Screen s_screen;
 
 // The send: NotSent until prv_send, InFlight until the phone answers, Sent
-// after its Ack. A failure shows ScreenSendFailed and the state goes back to
-// NotSent on the way out of it.
+// once the webhook accepts the transcript. AppMessage delivery alone does
+// not mean the POST succeeded.
 typedef enum {
   SendNotSent,
   SendInFlight,
@@ -112,9 +114,10 @@ static bool s_send_exit_on_ack;
 // so an abandoned one may still reach the phone.
 static uint8_t s_send_token;
 static uint8_t s_outbox_token;
-// When the transcript was captured, sent with it as the companion's dedupe
+// When the transcript was captured, sent with it as the webhook's dedupe
 // key: every attempt to send the same transcript carries the same value.
 static uint32_t s_recorded_at;
+static AppTimer *s_answer_timer;
 
 // The countdown: a timer that calls prv_send once when the bar fills, and is
 // cancelled by any input. It is measured from the clock rather than counted
@@ -216,10 +219,8 @@ static void prv_set_bar_icon(ButtonId button, const GBitmap *icon) {
   }
 }
 
-// The check appears only when Select would send: a paused review, not the
-// countdown or once a send is under way. The countdown shows no icons at
-// all, since every button there only stops it. Otherwise Up/Down arrows
-// appear when there is more text that way.
+// Show the check while Select can send, and arrows where more text is
+// available.
 static void prv_update_action_bar(void) {
   bool can_send = s_screen == ScreenReview && s_send == SendNotSent;
   prv_set_bar_icon(BUTTON_ID_SELECT, can_send ? s_icon_check : NULL);
@@ -318,7 +319,15 @@ static const char *prv_app_message_text(AppMessageResult result) {
   }
 }
 
+static void prv_answer_cancel(void) {
+  if (s_answer_timer) {
+    app_timer_cancel(s_answer_timer);
+    s_answer_timer = NULL;
+  }
+}
+
 static void prv_send_failed(const char *text) {
+  prv_answer_cancel();
   s_send = SendNotSent;
   prv_fail(ScreenSendFailed, text);
 }
@@ -356,6 +365,7 @@ static void prv_send(bool chosen_with_select) {
   s_send_token++;
   s_send_attempts = 0;
   s_send_exit_on_ack = chosen_with_select || !s_sent_screen_enabled;
+  prv_answer_cancel();
   prv_countdown_cancel();
   prv_render();
   prv_send_now();
@@ -363,6 +373,7 @@ static void prv_send(bool chosen_with_select) {
 
 // Forgets the send in progress, if any: its outbox callback is then stale.
 static void prv_send_abandon(void) {
+  prv_answer_cancel();
   s_send = SendNotSent;
   s_send_token++;
 }
@@ -375,16 +386,20 @@ static void prv_stale_outbox_done(void) {
   }
 }
 
-// The companion app Acks once the transcript is durably queued on the phone;
-// a short vibe confirms it without looking.
-static void prv_outbox_sent(DictionaryIterator *iter, void *context) {
-  if (s_exiting) {
+static void prv_answer_timeout(void *context) {
+  s_answer_timer = NULL;
+  if (s_send == SendInFlight) {
+    prv_send_failed("No answer from the phone app");
+  }
+}
+
+// A short vibe confirms the webhook accepted the transcript.
+static void prv_send_answered(const char *error) {
+  if (error) {
+    prv_send_failed(error);
     return;
   }
-  if (s_outbox_token != s_send_token) {
-    prv_stale_outbox_done();
-    return;
-  }
+  prv_answer_cancel();
   vibes_short_pulse();
   if (s_send_exit_on_ack) {
     prv_exit(false);
@@ -394,15 +409,33 @@ static void prv_outbox_sent(DictionaryIterator *iter, void *context) {
   prv_render();
 }
 
+// The phone has the transcript; its answer says what became of it. The
+// answer can overtake this callback, and then there is nothing to wait for.
+static void prv_outbox_sent(DictionaryIterator *iter, void *context) {
+  if (s_exiting) {
+    return;
+  }
+  if (s_outbox_token != s_send_token) {
+    prv_stale_outbox_done();
+    return;
+  }
+  if (s_send == SendInFlight && !s_answer_timer) {
+    s_answer_timer = app_timer_register(SEND_ANSWER_MS, prv_answer_timeout, NULL);
+  }
+}
+
 // The phone's silence is the one failure worth another go: the message or
 // its Ack can be lost, or the phone's handlers can take longer than the
-// firmware's 10 s to come up. The companion ignores a repeat.
+// firmware's 10 s to come up. The retry uses the same stamp.
 static void prv_outbox_failed(DictionaryIterator *iter, AppMessageResult reason, void *context) {
   if (s_exiting) {
     return;
   }
   if (s_outbox_token != s_send_token) {
     prv_stale_outbox_done();
+    return;
+  }
+  if (s_send != SendInFlight) {
     return;
   }
   if (reason == APP_MSG_SEND_TIMEOUT && s_send_attempts < SEND_ATTEMPTS) {
@@ -511,8 +544,7 @@ static void prv_leave_send_failed(void) {
   prv_set_screen(ScreenReview);
 }
 
-// Up and Down scroll like the firmware's scrolling screens; during the
-// countdown they only stop it.
+// Up and Down also stop the countdown before scrolling.
 static void prv_scroll_click(ClickRecognizerRef recognizer, ClickHandler scroll) {
   switch (s_screen) {
     case ScreenReview:
@@ -537,8 +569,8 @@ static void prv_down_click(ClickRecognizerRef recognizer, void *context) {
   prv_scroll_click(recognizer, scroll_layer_scroll_down_click_handler);
 }
 
-// Select pauses a running countdown like Up and Down; on a paused review it
-// sends. Once sent, and on the no-speech screen, it just closes the app.
+// Select sends immediately, even during a countdown. Once sent, and on the
+// no-speech screen, it just closes the app.
 static void prv_select_click(ClickRecognizerRef recognizer, void *context) {
   switch (s_screen) {
     case ScreenReview:
@@ -691,10 +723,16 @@ static void prv_load_settings(void) {
   }
 }
 
-// The phone pushes the settings whenever they are saved. A value is written
-// only when it changed, or was never stored (so a later change of default
-// cannot override the user's choice).
+// A reply belongs to the dictation that started the POST. A retake can
+// already be in progress by the time it comes back.
 static void prv_inbox_received(DictionaryIterator *iter, void *context) {
+  Tuple *stamp = dict_find(iter, MESSAGE_KEY_SEND_STAMP);
+  if (stamp && s_send == SendInFlight && stamp->value->uint32 == s_recorded_at && !s_exiting) {
+    Tuple *error = dict_find(iter, MESSAGE_KEY_SEND_ERROR);
+    prv_send_answered(error ? error->value->cstring : NULL);
+    return;
+  }
+  // The phone repeats settings at launch. Write only new or changed values.
   Tuple *sent_screen = dict_find(iter, MESSAGE_KEY_SENT_SCREEN);
   if (sent_screen) {
     bool enabled = sent_screen->value->int32 != 0;
@@ -800,6 +838,7 @@ static void prv_window_load(Window *window) {
 
 static void prv_window_unload(Window *window) {
   prv_cancel_idle();
+  prv_answer_cancel();
   prv_countdown_cancel();
   action_bar_layer_destroy(s_action_bar);
   gbitmap_destroy(s_icon_check);
