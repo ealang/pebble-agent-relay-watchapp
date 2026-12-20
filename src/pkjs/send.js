@@ -28,7 +28,7 @@ function post(text, stamp, settings) {
     return;
   }
   var url = (settings.WEBHOOK_URL || '').trim();
-  var token = (settings.WEBHOOK_TOKEN || '').trim();
+  var header = settings.WEBHOOK_TOKEN;
   if (!url) return answer(stamp, 'Set a webhook URL in settings');
   if (!validUrl(url)) return answer(stamp, 'Use HTTPS or a local webhook URL');
 
@@ -43,14 +43,14 @@ function post(text, stamp, settings) {
   try {
     var xhr = new XMLHttpRequest();
     xhr.open('POST', url);
-    if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+    if (header) xhr.setRequestHeader('Authorization', header);
     xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
     xhr.timeout = TIMEOUT_MS;
     xhr.onload = function () {
       if (xhr.status >= 200 && xhr.status < 300) {
         finish();
       } else if (xhr.status === 401 || xhr.status === 403) {
-        finish('Check the webhook token');
+        finish('Check the bearer header');
       } else {
         finish('Webhook: HTTP ' + xhr.status);
       }

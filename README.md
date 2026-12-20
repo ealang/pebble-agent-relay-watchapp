@@ -11,15 +11,16 @@ Pebble phone app. Choose a destination:
 
 - **[Agent Relay for Android](https://github.com/ealang/pebble-agent-relay-android):**
   enable its webhook server. Keep `http://127.0.0.1:8911/index` unless you
-  changed the port, and enter the server's bearer token.
-- **Another webhook:** use its full HTTPS URL. Leave the token blank if the
+  changed the port. Copy the **header value** from Android and paste it
+  into **Bearer header**, including the word `Bearer`.
+- **Another webhook:** use its full HTTPS URL. Leave the header blank if the
   endpoint does not require bearer authentication. HTTP is allowed only
   for a server on the phone itself.
 
-Set the URL before the token. Editing the URL clears the token. Save the
-settings. The URL and token stay in the phone app's local settings and
-are not copied to the watch. System dictation must work on the paired phone;
-the Agent Relay Android app is optional.
+Set the URL first: changing it clears the header. Save the settings. The
+header is visible when you reopen the form. The URL and header stay in the
+phone app's local settings and are not copied to the watch. System dictation
+must work on the paired phone; the Agent Relay Android app is optional.
 
 ## Using it
 

@@ -69,6 +69,28 @@ test('Clay persists the destination but sends only review settings to the watch'
   assert.deepEqual(second.messages.at(-1), { SEND_STAMP: 123 });
 });
 
+test('paste the Android header, save, restart and send without a second Bearer prefix', () => {
+  for (const input of ['Bearer demo', '  bearer   demo  ', 'demo']) {
+    const storage = {};
+    phone(storage).save(local, input);
+    const app = phone(storage);
+    assert.equal(JSON.parse(storage['clay-settings']).WEBHOOK_TOKEN, 'Bearer demo');
+    app.dictate('test');
+    assert.equal(app.requests[0].headers.Authorization, 'Bearer demo');
+  }
+});
+
+test('an older stored token is upgraded, and clearing the field stays cleared', () => {
+  const storage = { 'clay-settings': JSON.stringify({ WEBHOOK_URL: local, WEBHOOK_TOKEN: 'demo' }) };
+  const app = phone(storage);
+  app.dictate('first');
+  assert.equal(app.requests[0].headers.Authorization, 'Bearer demo');
+  app.save(local, '');
+  const reopened = phone(storage);
+  reopened.dictate('second');
+  assert.equal(reopened.requests[0].headers.Authorization, undefined);
+});
+
 test('an HTTPS webhook without authentication accepts any 2xx reply', () => {
   const app = phone();
   app.save(remote);

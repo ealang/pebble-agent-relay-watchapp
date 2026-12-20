@@ -22,10 +22,10 @@
       {
         "type": "input",
         "messageKey": "WEBHOOK_TOKEN",
-        "label": "Bearer token",
-        "description": "Required for Agent Relay. Leave blank for a webhook without authentication. Changing the URL clears the token.",
+        "label": "Bearer header",
+        "description": "Paste the full header value from Agent Relay, including Bearer. Leave blank for no authentication. Changing the URL clears this field.",
         "defaultValue": "",
-        "attributes": { "type": "password", "autocomplete": "off", "autocapitalize": "off", "autocorrect": "off", "spellcheck": "false" }
+        "attributes": { "type": "text", "placeholder": "Bearer <token>", "autocomplete": "off", "autocapitalize": "off", "autocorrect": "off", "spellcheck": "false" }
       }
     ]
   },

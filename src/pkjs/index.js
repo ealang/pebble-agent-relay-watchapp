@@ -21,7 +21,8 @@ function configurePage() {
     var delay = clayConfig.getItemByMessageKey('REVIEW_DELAY');
     var sentScreen = clayConfig.getItemByMessageKey('SENT_SCREEN');
     var url = clayConfig.getItemByMessageKey('WEBHOOK_URL');
-    var token = clayConfig.getItemByMessageKey('WEBHOOK_TOKEN');
+    var header = clayConfig.getItemByMessageKey('WEBHOOK_TOKEN');
+    var destination = url.get().trim();
     var save = clayConfig.getItemsByType('submit')[0];
     var opened = JSON.stringify(clayConfig.serialize());
 
@@ -41,7 +42,13 @@ function configurePage() {
     }
 
     // Never carry a saved bearer token over to a different destination.
-    url.on('input', function () { token.set(''); });
+    url.on('input change', function () {
+      var next = url.get().trim();
+      if (next !== destination) {
+        destination = next;
+        header.set('');
+      }
+    });
     delay.on('change', updateSentScreen);
     clayConfig.getAllItems().forEach(function (item) {
       item.on('change', updateSave);
@@ -56,8 +63,7 @@ function configurePage() {
   });
 }
 
-// Clay stores the form on the phone. Only the review preferences go to the
-// watch. Repeat on startup in case the watch was closed when the user saved.
+// Keep the original setting key so existing installs retain their token.
 function savedSettings() {
   try {
     return JSON.parse(localStorage.getItem('clay-settings')) || {};
@@ -66,8 +72,18 @@ function savedSettings() {
   }
 }
 
-function sendSettings() {
+// Store the header as shown in the Android app. Earlier versions asked for
+// just the token, so accept that too and show the full value when reopened.
+function applySettings() {
   var settings = savedSettings();
+  if (settings.WEBHOOK_TOKEN) {
+    var token = settings.WEBHOOK_TOKEN.trim().replace(/^Bearer(?:\s+|$)/i, '');
+    var header = token ? 'Bearer ' + token : '';
+    if (header !== settings.WEBHOOK_TOKEN) clay.setSettings('WEBHOOK_TOKEN', header);
+  }
+
+  // Only review preferences go to the watch. Repeat on startup in case
+  // the watch was closed when the user saved.
   if (settings.REVIEW_DELAY === undefined) return;
   var message = {
     REVIEW_DELAY: parseInt(settings.REVIEW_DELAY, 10),
@@ -76,7 +92,7 @@ function sendSettings() {
   Pebble.sendAppMessage(message, null, function () {});
 }
 
-Pebble.addEventListener('ready', sendSettings);
+Pebble.addEventListener('ready', applySettings);
 
 Pebble.addEventListener('showConfiguration', function () {
   Pebble.openURL(clay.generateUrl());
@@ -86,7 +102,7 @@ Pebble.addEventListener('webviewclosed', function (e) {
   if (!e || !e.response) return;
   // getSettings also saves the unwrapped values in clay-settings.
   clay.getSettings(e.response, false);
-  sendSettings();
+  applySettings();
 });
 
 Pebble.addEventListener('appmessage', function (e) {
