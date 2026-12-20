@@ -183,8 +183,7 @@ static DictationSession *s_dictation;
 static bool s_streaming;
 // The watch's microphone is running.
 static bool s_stream_started;
-// Bytes of text taken in since the phone last replaced it; where the next
-// piece is expected to start.
+// Bytes received this recording, including any discarded to make room.
 static uint32_t s_stream_received;
 // The newest words are kept in view; off while the user has scrolled back.
 static bool s_stream_follow;
@@ -659,20 +658,6 @@ static void prv_show_transcript(void) {
   prv_set_screen(ScreenReview);
 }
 
-// Copies text into the transcript; if it is too long, its end is kept, cut
-// between characters.
-static void prv_set_transcript(const char *text) {
-  size_t length = strlen(text);
-  if (length > TRANSCRIPT_MAX - 1) {
-    text += length - (TRANSCRIPT_MAX - 1);
-    while ((*text & 0xC0) == 0x80) {
-      text++;
-    }
-  }
-  strncpy(s_transcript, text, TRANSCRIPT_MAX - 1);
-  s_transcript[TRANSCRIPT_MAX - 1] = '\0';
-}
-
 static void prv_start_dictation(void);
 static void prv_record(void);
 static void prv_stream_end(void);
@@ -1004,27 +989,10 @@ static void prv_stream_cancel(void) {
   prv_stream_command(STREAM_CMD_CANCEL);
 }
 
-static void prv_stream_show(void) {
-  prv_layout_transcript(s_stream_follow ? ScrollToEnd : ScrollKept);
-  prv_render();
-}
-
-// The text so far, in place of whatever is shown: the start of a recording,
-// or the phone putting right a copy it no longer trusts.
-static void prv_stream_text(const char *text) {
-  prv_set_transcript(text);
-  s_stream_received = strlen(text);
-  prv_stream_show();
-}
-
 // Adds to the end of the transcript, the oldest text making room.
 static void prv_append_transcript(const char *text) {
   size_t have = strlen(s_transcript);
   size_t add = strlen(text);
-  if (add > TRANSCRIPT_MAX - 1 - 3) {
-    prv_set_transcript(text);
-    return;
-  }
   if (have + add > TRANSCRIPT_MAX - 1) {
     size_t drop = have + add + 3 - (TRANSCRIPT_MAX - 1) + TRANSCRIPT_DROP;
     if (drop > have) {
@@ -1049,13 +1017,15 @@ static void prv_append_transcript(const char *text) {
 // twice: only what lies past the text already here is taken.
 static void prv_stream_append(const char *text, uint32_t offset) {
   size_t length = strlen(text);
-  if (offset > s_stream_received || offset + length <= s_stream_received) {
+  if (length > STREAM_CHUNK_MAX || offset > s_stream_received ||
+      offset + length <= s_stream_received) {
     return;
   }
   text += s_stream_received - offset;
   s_stream_received = offset + length;
   prv_append_transcript(text);
-  prv_stream_show();
+  prv_layout_transcript(s_stream_follow ? ScrollToEnd : ScrollKept);
+  prv_render();
 }
 
 // The phone has the finished text and has queued it to be sent: the same
@@ -1114,7 +1084,6 @@ static void prv_inbox_received(DictionaryIterator *iter, void *context) {
   if (s_screen == ScreenStream && s_window && !s_exiting) {
     Tuple *error = dict_find(iter, MESSAGE_KEY_STREAM_ERROR);
     Tuple *done = dict_find(iter, MESSAGE_KEY_STREAM_DONE);
-    Tuple *text = dict_find(iter, MESSAGE_KEY_STREAM_TEXT);
     Tuple *more = dict_find(iter, MESSAGE_KEY_STREAM_APPEND);
     Tuple *offset = dict_find(iter, MESSAGE_KEY_STREAM_OFFSET);
     if (error) {
@@ -1122,8 +1091,6 @@ static void prv_inbox_received(DictionaryIterator *iter, void *context) {
       prv_fail(ScreenDictationFailed, error->value->cstring);
     } else if (done) {
       prv_stream_done(done->value->int32 != 0);
-    } else if (text) {
-      prv_stream_text(text->value->cstring);
     } else if (more && offset) {
       prv_stream_append(more->value->cstring, offset->value->uint32);
     }
