@@ -3,31 +3,36 @@
 A streamlined Pebble watchapp for sending a dictated message to a single AI
 agent over Telegram. Inspired by the [Pebble Index](https://repebble.com/index).
 
-Install the [pebble app](https://apps.repebble.com/69bcd8669ec641129e098dd3).
-
-Requires the companion app:
-[Agent Relay for Android](https://github.com/ealang/pebble-agent-relay-android).
-Switch on its webhook server and copy the server's token into the watchapp's
-settings.
+This branch is for watches with microphone streaming (emery, flint and
+gabbro, firmware 4.43 or later). The `legacy` branch uses Pebble dictation.
 
 ## Using it
 
-Open the app, speak, done. On watches that can stream their microphone
-(emery, flint, gabbro) the Android app transcribes as you speak and the text
-appears on the watch; Select sends it and Back discards it. Other watches use
-the watch's own dictation. The agent's reply arrives as a standard Pebble
-notification from Telegram. The Android app queues messages on the phone, so
-a dictation sent while offline is delivered once the phone reconnects.
+In [Agent Relay for Android](https://github.com/ealang/pebble-agent-relay-android),
+choose a Telegram chat, set up live transcription and enable the webhook server.
+Copy the webhook URL and bearer header into the watchapp settings. The phone
+uses the same local server for the audio stream. The microphone requires
+permission in the Pebble app.
+
+- **Listening:** speak and scroll through the live text. Select finishes and
+  sends; Back cancels. Scroll to the bottom to follow new words again.
+- **Sending:** the phone finishes transcribing and queues the message.
+- **Sent:** the phone has accepted the message for delivery, not necessarily
+  delivered it to Telegram. Scroll to review, press Select to close or Back
+  to start another recording.
+
+The watch retains the most recent part of long previews. Trimming the preview
+does not shorten the message on the phone. Live transcription needs an internet
+connection; once queued, delivery can retry if the phone goes offline.
 
 ## Building
 
-Requires the [Pebble SDK](https://developer.repebble.com/sdk/) 4.33 or later:
+Requires the [Pebble SDK](https://developer.repebble.com/sdk/) with microphone
+streaming support (tested with 4.44).
 
 ```
-npm install
+npm ci
 pebble build
+node --test
 pebble install --phone <phone-ip>
 ```
-
-Targets every platform with a microphone (basalt, chalk, diorite, emery,
-flint, gabbro).

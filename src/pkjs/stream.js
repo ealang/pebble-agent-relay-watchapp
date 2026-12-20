@@ -8,9 +8,8 @@
 // The messages are described in the companion's StreamSocket.
 
 var VERSION = 2;
-var TOKEN_KEY = 'stream_token';
-var PORT_KEY = 'stream_port';
-var DEFAULT_PORT = 8911;
+var streamUrl = null;
+var token = '';
 // The companion's listener drops a connection that is silent for 5 s.
 var PING_MS = 2000;
 // With no audio and no word from the watch for this long, the recording has
@@ -44,27 +43,13 @@ var closing = null;    // the message that ends the recording on the watch
 var sending = false;
 var session = 0;       // answers to an earlier recording's messages are ignored
 
-function port() {
-  return parseInt(localStorage.getItem(PORT_KEY), 10) || DEFAULT_PORT;
-}
-
-function token() {
-  return localStorage.getItem(TOKEN_KEY) || '';
-}
-
-function enabled() {
-  return !!token();
-}
-
-// Keeps what the settings page saved; returns whether streaming is on.
-function configure(newToken, newPort) {
-  if (newToken !== undefined) {
-    localStorage.setItem(TOKEN_KEY, String(newToken).trim());
-  }
-  if (newPort !== undefined) {
-    localStorage.setItem(PORT_KEY, String(newPort).trim());
-  }
-  return enabled();
+// Android exposes /index and /stream on the same loopback listener.
+// Never forward the microphone or token to an arbitrary webhook address.
+function configure(url, newToken) {
+  var match = /^http:\/\/(?:127\.0\.0\.1|localhost):(\d{1,5})\/index\/?$/i.exec(url);
+  var port = match && Number(match[1]);
+  streamUrl = port > 0 && port <= 65535 ? 'ws://127.0.0.1:' + port + '/stream' : null;
+  token = newToken;
 }
 
 // --- To the watch -------------------------------------------------------------
@@ -93,11 +78,12 @@ function forget() {
 }
 
 // Send one piece at a time. Until the acknowledgement arrives, a retry
-// starts at the same offset. A final status takes priority over more text.
+// starts at the same offset. Drain the final words before showing Sent, but
+// do not let a failed preview transmission suppress the queue result.
 function pump() {
   if (sending || (!closing && !pending)) return;
   var mine = session;
-  var piece = closing ? null : chunk(pending);
+  var piece = pending && (!closing || closing.flush) ? chunk(pending) : null;
   var payload = piece ? { STREAM_APPEND: piece.text, STREAM_OFFSET: offset } : closing.payload;
   sending = true;
   Pebble.sendAppMessage(payload, function () {
@@ -116,6 +102,7 @@ function pump() {
     if (mine !== session) {
       return;
     }
+    if (piece && closing) closing.flush = false;
     if (!piece && --closing.retries < 0) {
       forget();
       return;
@@ -185,7 +172,7 @@ function open() {
   }
   var mine;
   try {
-    mine = new WebSocket('ws://127.0.0.1:' + port() + '/stream');
+    mine = new WebSocket(streamUrl);
   } catch (e) {
     fail(UNREACHABLE);
     return;
@@ -201,7 +188,7 @@ function open() {
       return;
     }
     opened = true;
-    say({ type: 'hello', version: VERSION, token: token() });
+    say({ type: 'hello', version: VERSION, token: token });
     pingTimer = setInterval(function () {
       if (socket === mine) {
         say({ type: 'ping' });
@@ -239,7 +226,7 @@ function open() {
         break;
       case 'done':
         over = true;
-        closing = { payload: { STREAM_DONE: message.heard ? 1 : 0 }, retries: 3 };
+        closing = { payload: { STREAM_DONE: message.heard ? 1 : 0 }, retries: 3, flush: message.heard };
         pump();
         drop();
         break;
@@ -288,8 +275,8 @@ function toBase64(data) {
 // The stream can stop and start again within one recording (a notification
 // took the screen), so a connection that is still up is carried on with.
 Pebble.addEventListener('audiostreamstart', function () {
-  if (!enabled()) {
-    fail('Set the companion token in settings');
+  if (!streamUrl || !token) {
+    fail(!streamUrl ? 'Check the webhook URL in settings' : 'Set the bearer header in settings');
     return;
   }
   if (socket && ended) {
@@ -344,4 +331,4 @@ Pebble.addEventListener('appmessage', function (e) {
   }
 });
 
-module.exports = { configure: configure, enabled: enabled, port: port, token: token };
+module.exports = { configure: configure };

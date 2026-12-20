@@ -14,9 +14,6 @@
     "uuid": "c0b48501-a0da-4fbb-9013-a4ea68dc6165",
     "sdkVersion": "3",
     "targetPlatforms": [
-      "basalt",
-      "chalk",
-      "diorite",
       "emery",
       "flint",
       "gabbro"
@@ -25,18 +22,11 @@
       "watchface": false
     },
     "messageKeys": {
-      "TRANSCRIPT": 10000,
-      "REVIEW_DELAY": 10001,
-      "SENT_SCREEN": 10002,
-      "RECORDED_AT": 10003,
       "STREAM_CMD": 10004,
       "STREAM_ERROR": 10006,
-      "STREAMING": 10007,
-      "STREAM_TOKEN": 10008,
-      "STREAM_PORT": 10009,
+      "WEBHOOK_TOKEN": 10008,
+      "WEBHOOK_URL": 10009,
       "STREAM_DONE": 10010,
-      "SEND_STAMP": 10011,
-      "SEND_ERROR": 10012,
       "STREAM_APPEND": 10013,
       "STREAM_OFFSET": 10014
     },

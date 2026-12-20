@@ -6,59 +6,26 @@
   },
   {
     "type": "text",
-    "defaultValue": "Dictates a message and hands it to the Agent Relay app on this phone for delivery."
+    "defaultValue": "Stream audio to Agent Relay on this phone for live transcription."
   },
   {
     "type": "section",
     "items": [
       {
-        "type": "select",
-        "messageKey": "REVIEW_DELAY",
-        "label": "Send after",
-        "description": "How long the transcript stays on the review screen before it is sent. Pressing any button on the watch cancels the countdown.",
-        "defaultValue": "2",
-        "options": [
-          { "label": "Immediately, no review", "value": "0" },
-          { "label": "1 second", "value": "1" },
-          { "label": "2 seconds", "value": "2" },
-          { "label": "3 seconds", "value": "3" },
-          { "label": "5 seconds", "value": "5" },
-          { "label": "Only when I press Select", "value": "255" }
-        ]
-      },
-      {
-        "type": "toggle",
-        "messageKey": "SENT_SCREEN",
-        "label": "Show what was sent",
-        "description": "When a message goes out without you pressing Select, display it on a review screen.",
-        "defaultValue": true
-      }
-    ]
-  },
-  {
-    "type": "section",
-    "items": [
-      {
-        "type": "heading",
-        "defaultValue": "Companion app"
-      },
-      {
-        "type": "text",
-        "defaultValue": "Messages reach the Agent Relay app through its webhook server. Switch the server on in the app and copy its token and port here. On watches that can stream their microphone, the app also does the transcribing, and the text appears as you speak."
+        "type": "input",
+        "messageKey": "WEBHOOK_URL",
+        "label": "Webhook URL",
+        "description": "Enter the webhook URL for Agent Relay on the phone.",
+        "defaultValue": "http://127.0.0.1:8911/index",
+        "attributes": { "type": "url", "autocapitalize": "off", "autocorrect": "off", "spellcheck": "false" }
       },
       {
         "type": "input",
-        "messageKey": "STREAM_TOKEN",
-        "label": "Companion token",
+        "messageKey": "WEBHOOK_TOKEN",
+        "label": "Bearer header",
+        "description": "Paste the full header value from Agent Relay, including Bearer.",
         "defaultValue": "",
-        "attributes": { "autocapitalize": "off", "autocorrect": "off", "spellcheck": "false" }
-      },
-      {
-        "type": "input",
-        "messageKey": "STREAM_PORT",
-        "label": "Companion port",
-        "defaultValue": "8911",
-        "attributes": { "type": "number" }
+        "attributes": { "type": "text", "placeholder": "Bearer <token>", "autocomplete": "off", "autocapitalize": "off", "autocorrect": "off", "spellcheck": "false" }
       }
     ]
   },

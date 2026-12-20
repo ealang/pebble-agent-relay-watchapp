@@ -10,9 +10,9 @@ function recording(version = 2) {
   const messages = [];
   const retries = [];
   let socket;
+  const stream = {};
   vm.runInNewContext(source, {
-    module: {},
-    localStorage: { getItem: () => '1' },
+    module: stream,
     Pebble: {
       addEventListener(name, handler) { handlers[name] = handler; },
       sendAppMessage(payload, ack, nack) { messages.push({ ...payload, ack, nack }); },
@@ -26,6 +26,7 @@ function recording(version = 2) {
     clearTimeout() {}, setInterval() {}, clearInterval() {},
   });
   function receive(message) { socket.onmessage({ data: JSON.stringify(message) }); }
+  stream.exports.configure('http://127.0.0.1:8911/index', 'demo');
   handlers.audiostreamstart();
   socket.onopen();
   assert.equal(socket.last.version, 2);
@@ -77,13 +78,19 @@ test('long previews never split a character or reset the byte offset', () => {
   assert.equal(preview, text);
 });
 
-test('the queue result takes priority over outstanding preview text', () => {
+test('Sent follows the last preview words; silence skips pending text', () => {
   for (const heard of [true, false]) {
     const { delta, done, messages } = recording();
     delta('one');
     delta(' two');
     done(heard);
     messages.shift().ack();
+    if (heard) {
+      const last = messages.shift();
+      assert.equal(last.STREAM_APPEND, ' two');
+      assert.equal(last.STREAM_OFFSET, 3);
+      last.ack();
+    }
     const result = messages.shift();
     assert.equal(result.STREAM_DONE, heard ? 1 : 0);
     result.ack();
@@ -93,4 +100,13 @@ test('the queue result takes priority over outstanding preview text', () => {
 
 test('an older companion is rejected before streaming audio', () => {
   assert.match(recording(1).messages[0].STREAM_ERROR, /Update the phone app/);
+});
+
+test('failed preview delivery cannot hold the Sent result hostage', () => {
+  const { delta, done, messages, retry } = recording();
+  delta('last');
+  done(true);
+  messages.shift().nack();
+  retry();
+  assert.equal(messages.shift().STREAM_DONE, 1);
 });
