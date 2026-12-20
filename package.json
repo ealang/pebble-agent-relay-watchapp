@@ -37,7 +37,9 @@
       "STREAM_PORT": 10009,
       "STREAM_DONE": 10010,
       "SEND_STAMP": 10011,
-      "SEND_ERROR": 10012
+      "SEND_ERROR": 10012,
+      "STREAM_APPEND": 10013,
+      "STREAM_OFFSET": 10014
     },
     "resources": {
       "media": [

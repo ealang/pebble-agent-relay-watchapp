@@ -1,9 +1,10 @@
 // The watch's microphone, passed on to the companion app. The watch streams
 // to this JS (16 kHz mono pcm16le, one `audiostream` event per ~100 ms); it
 // goes straight out again on a WebSocket to the companion app on this phone,
-// which does the transcribing and sends back the text so far for the watch
-// to show. Nothing is kept or decided here: the connection is the recording,
-// and the companion sends the finished transcript on once the watch ends it.
+// which does the transcribing and sends back the text so far; the watch is
+// passed what is new in it. Nothing is decided here: the connection is the
+// recording, and the companion sends the finished transcript on once the
+// watch ends it.
 //
 // The messages are described in the companion's StreamSocket.
 
@@ -17,9 +18,14 @@ var PING_MS = 2000;
 var IDLE_MS = 15000;
 // Audio held while the connection opens: 10 s of it.
 var MAX_WAITING = 100;
-// What the watch has room to show, in bytes of UTF-8; longer text loses its
-// beginning.
-var MAX_TEXT = 500;
+// The most text the watch is sent in one message, in bytes of UTF-8; its
+// inbox has room for a little more.
+var MAX_CHUNK = 240;
+// The most the watch is given when it has to start its text again: what it
+// keeps, less room for the words that follow.
+var MAX_RESTART = 1500;
+// How long before a message the watch did not take is tried again.
+var RETRY_MS = 500;
 var UNREACHABLE = 'Cannot reach the phone app. Is its server on?';
 var CMD_END = 1;
 var CMD_CANCEL = 2;
@@ -33,8 +39,19 @@ var endWaiting = false;
 var pingTimer = null;
 var idleTimer = null;
 
-var latest = null;     // the newest message the watch has not been sent
+// The watch keeps its own copy of the text and is sent only what is new. The
+// companion's text only ever grows at its end, and each piece says where in
+// the watch's copy it starts, so one that is sent twice is taken once. Should
+// the text ever differ from what the watch was given, the watch starts again
+// from the text as it now is.
+var target = '';       // everything heard so far, from the companion
+var given = 0;         // how far into `target` the watch has been given
+var agreed = '';       // `target` up to `given`, as it was when given
+var count = 0;         // bytes in the watch's copy, as the watch counts them
+var restart = true;    // the watch's copy is not to be added to
+var closing = null;    // the message that ends the recording on the watch
 var sending = false;
+var session = 0;       // answers to an earlier recording's messages are ignored
 
 function port() {
   return parseInt(localStorage.getItem(PORT_KEY), 10) || DEFAULT_PORT;
@@ -61,85 +78,151 @@ function configure(newToken, newPort) {
 
 // --- To the watch -------------------------------------------------------------
 
+function size(text, i) {
+  var c = text.charCodeAt(i);
+  // A surrogate pair is four bytes, counted as two and two.
+  return c < 0x80 ? 1 : c < 0x800 ? 2 : c >= 0xd800 && c < 0xe000 ? 2 : 3;
+}
+
 function utf8Length(text) {
   var bytes = 0;
   for (var i = 0; i < text.length; i++) {
-    var c = text.charCodeAt(i);
-    // A surrogate pair is four bytes, counted as two and two.
-    bytes += c < 0x80 ? 1 : c < 0x800 ? 2 : c >= 0xd800 && c < 0xe000 ? 2 : 3;
+    bytes += size(text, i);
   }
   return bytes;
 }
 
-// The end of the text, where the newest words are, cut at a word if it has
-// to be cut.
-function tail(text) {
-  if (utf8Length(text) <= MAX_TEXT) {
-    return text;
-  }
-  var room = MAX_TEXT - 3;
-  var start = text.length;
-  while (start > 0) {
-    var c = text.charCodeAt(start - 1);
-    var size = c < 0x80 ? 1 : c < 0x800 ? 2 : c >= 0xd800 && c < 0xe000 ? 2 : 3;
-    if (size > room) {
-      break;
-    }
-    room -= size;
-    start--;
+function lowSurrogate(text, i) {
+  var c = text.charCodeAt(i);
+  return c >= 0xdc00 && c < 0xe000;
+}
+
+// Where a piece starting at `start` ends, to be at most `room` bytes.
+function pieceEnd(text, start, room) {
+  var end = start;
+  while (end < text.length && size(text, end) <= room) {
+    room -= size(text, end);
+    end++;
   }
   // Not between the halves of a surrogate pair.
-  var first = text.charCodeAt(start);
-  if (first >= 0xdc00 && first < 0xe000) {
+  if (end < text.length && end > start && lowSurrogate(text, end)) {
+    end--;
+  }
+  return end;
+}
+
+// Where the last `room` bytes of the text start, moved on to a word.
+function tailStart(text, room) {
+  var start = text.length;
+  while (start > 0 && size(text, start - 1) <= room) {
+    room -= size(text, start - 1);
+    start--;
+  }
+  if (start === 0) {
+    return 0;
+  }
+  if (lowSurrogate(text, start)) {
     start++;
   }
   var space = text.indexOf(' ', start);
-  if (space >= 0 && space - start < 20) {
-    start = space + 1;
-  }
-  return '...' + text.slice(start);
+  return space >= 0 && space - start < 20 ? space + 1 : start;
 }
 
-// One message is in the air at a time; whatever is newest goes next. The
-// final text is not replaced by anything, and is tried again if it fails.
+function forget() {
+  session++;
+  target = agreed = '';
+  given = count = 0;
+  restart = true;
+  closing = null;
+  sending = false;
+}
+
+// The next message for the watch, with what to note once the watch has it.
+function next() {
+  if (closing) {
+    return { payload: closing.payload, closes: true };
+  }
+  if (!restart && target.slice(0, given) !== agreed) {
+    restart = true;
+  }
+  if (restart) {
+    var from = tailStart(target, MAX_RESTART);
+    var lead = from > 0 ? '...' : '';
+    var first = pieceEnd(target, from, MAX_CHUNK - lead.length);
+    var text = lead + target.slice(from, first);
+    return { payload: { STREAM_TEXT: text }, given: first, count: utf8Length(text) };
+  }
+  if (given >= target.length) {
+    return null;
+  }
+  var end = pieceEnd(target, given, MAX_CHUNK);
+  var piece = target.slice(given, end);
+  return {
+    payload: { STREAM_APPEND: piece, STREAM_OFFSET: count },
+    given: end,
+    count: count + utf8Length(piece)
+  };
+}
+
+// One message is in the air at a time. Text that comes meanwhile goes in the
+// next one, all together; a message the watch did not take is made again
+// from the text as it is by then.
 function pump() {
-  if (sending || latest === null) {
+  if (sending) {
     return;
   }
-  var message = latest;
-  latest = null;
+  var message = next();
+  if (!message) {
+    return;
+  }
+  var mine = session;
+  var text = target;
   sending = true;
   Pebble.sendAppMessage(message.payload, function () {
+    if (mine !== session) {
+      return;
+    }
     sending = false;
+    if (message.closes) {
+      closing = null;
+      return;
+    }
+    restart = false;
+    given = message.given;
+    count = message.count;
+    agreed = text.slice(0, given);
     pump();
   }, function () {
-    sending = false;
-    if (message.retries > 0 && latest === null) {
-      message.retries--;
-      latest = message;
+    if (mine !== session) {
+      return;
     }
-    pump();
+    if (message.closes && closing && --closing.retries < 0) {
+      closing = null;
+    }
+    setTimeout(function () {
+      if (mine === session) {
+        sending = false;
+        pump();
+      }
+    }, RETRY_MS);
   });
 }
 
 function showText(text) {
-  if (latest && latest.final) {
-    return;
-  }
-  latest = { payload: { STREAM_TEXT: tail(text) }, retries: 0 };
+  target = text;
   pump();
 }
 
-// The recording is finished and the companion has queued it. The watch gets
-// the text even when it is empty: that is how it learns nothing was heard.
+// The recording is finished and the companion has queued it, or heard
+// nothing: the watch is told which.
 function showDone(text) {
-  latest = { payload: { STREAM_DONE: tail(text) }, retries: 2, final: true };
+  closing = { payload: { STREAM_DONE: text ? 1 : 0 }, retries: 3 };
   pump();
 }
 
 function fail(why) {
   console.log('[stream] ' + why);
-  latest = { payload: { STREAM_ERROR: why.slice(0, 90) }, retries: 1, final: true };
+  closing = { payload: { STREAM_ERROR: why.slice(0, 90) }, retries: 2 };
   pump();
 }
 
@@ -199,6 +282,7 @@ function open() {
   socket = mine;
   ready = false;
   over = false;
+  forget();
   var opened = false;
 
   mine.onopen = function () {
@@ -290,11 +374,17 @@ Pebble.addEventListener('audiostreamstart', function () {
     fail('Set the companion token in settings');
     return;
   }
+  if (socket && ended) {
+    // A recording that was ended and never answered; this is a new one.
+    if (ready) {
+      say({ type: 'cancel' });
+    }
+    drop();
+  }
   if (!socket) {
     open();
   }
   if (socket) {
-    latest = null;
     touch();
   }
 });

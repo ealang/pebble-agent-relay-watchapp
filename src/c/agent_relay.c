@@ -1,6 +1,5 @@
 #include <pebble.h>
 
-#define TRANSCRIPT_MAX 512
 #define STATUS_MAX 96
 
 // How long the review screen waits before sending on its own, in seconds.
@@ -20,6 +19,14 @@
 #else
 #define STREAM_BUILD 0
 #endif
+// A streamed recording shows its last 300 words or so; older text goes as
+// newer arrives. A dictated transcript is the firmware's, and shorter.
+#define TRANSCRIPT_MAX (STREAM_BUILD ? 1800 : 512)
+// How much goes at once when the oldest text has to make room, so that the
+// start of the text does not move with every new word.
+#define TRANSCRIPT_DROP 200
+// The most text the phone sends in one message, in bytes.
+#define STREAM_CHUNK_MAX 256
 // Starting the stream is retried while the window is still sliding in, and
 // while the phone's JavaScript, which receives the audio, is still starting.
 #define STREAM_START_TRIES 12
@@ -55,7 +62,7 @@
 #define FOOTER_LIFT PBL_IF_ROUND_ELSE(12, 0)
 // Height of the box the transcript is measured in; comfortably more than
 // TRANSCRIPT_MAX characters can fill at the largest font on the narrowest screen.
-#define TEXT_MAX_HEIGHT 4000
+#define TEXT_MAX_HEIGHT 8000
 
 static Window *s_window;
 // Shown first when the phone launches the app; see prv_gate_push.
@@ -176,6 +183,9 @@ static DictationSession *s_dictation;
 static bool s_streaming;
 // The watch's microphone is running.
 static bool s_stream_started;
+// Bytes of text taken in since the phone last replaced it; where the next
+// piece is expected to start.
+static uint32_t s_stream_received;
 // The newest words are kept in view; off while the user has scrolled back.
 static bool s_stream_follow;
 // The transcript is being laid out, which moves the scroll offset itself.
@@ -957,6 +967,7 @@ static void prv_stream_begin(void) {
   s_stream_tries = 0;
   s_stream_follow = true;
   s_transcript[0] = '\0';
+  s_stream_received = 0;
   prv_layout_transcript(ScrollToStart);
   prv_set_screen(ScreenStream);
   prv_stream_try(NULL);
@@ -993,19 +1004,66 @@ static void prv_stream_cancel(void) {
   prv_stream_command(STREAM_CMD_CANCEL);
 }
 
-// What the phone has heard so far.
-static void prv_stream_text(const char *text) {
-  prv_set_transcript(text);
+static void prv_stream_show(void) {
   prv_layout_transcript(s_stream_follow ? ScrollToEnd : ScrollKept);
   prv_render();
+}
+
+// The text so far, in place of whatever is shown: the start of a recording,
+// or the phone putting right a copy it no longer trusts.
+static void prv_stream_text(const char *text) {
+  prv_set_transcript(text);
+  s_stream_received = strlen(text);
+  prv_stream_show();
+}
+
+// Adds to the end of the transcript, the oldest text making room.
+static void prv_append_transcript(const char *text) {
+  size_t have = strlen(s_transcript);
+  size_t add = strlen(text);
+  if (add > TRANSCRIPT_MAX - 1 - 3) {
+    prv_set_transcript(text);
+    return;
+  }
+  if (have + add > TRANSCRIPT_MAX - 1) {
+    size_t drop = have + add + 3 - (TRANSCRIPT_MAX - 1) + TRANSCRIPT_DROP;
+    if (drop > have) {
+      drop = have;
+    }
+    // On to the start of a word, which is also never inside a character.
+    while (drop < have && s_transcript[drop] != ' ') {
+      drop++;
+    }
+    if (drop < have) {
+      drop++;
+    }
+    memmove(s_transcript + 3, s_transcript + drop, have - drop + 1);
+    memcpy(s_transcript, "...", 3);
+    have = have - drop + 3;
+  }
+  memcpy(s_transcript + have, text, add + 1);
+}
+
+// More of what the phone has heard, starting `offset` bytes into the text.
+// A message the phone sends again, not knowing it arrived, adds nothing
+// twice: only what lies past the text already here is taken.
+static void prv_stream_append(const char *text, uint32_t offset) {
+  size_t length = strlen(text);
+  if (offset > s_stream_received || offset + length <= s_stream_received) {
+    return;
+  }
+  text += s_stream_received - offset;
+  s_stream_received = offset + length;
+  prv_append_transcript(text);
+  prv_stream_show();
 }
 
 // The phone has the finished text and has queued it to be sent: the same
 // short vibe and exit as a send chosen with Select. If it heard nothing,
 // nothing was sent.
-static void prv_stream_done(const char *text) {
+static void prv_stream_done(bool heard) {
   prv_stream_halt();
-  if (prv_is_blank(text)) {
+  if (!heard) {
     prv_no_speech();
     return;
   }
@@ -1057,13 +1115,17 @@ static void prv_inbox_received(DictionaryIterator *iter, void *context) {
     Tuple *error = dict_find(iter, MESSAGE_KEY_STREAM_ERROR);
     Tuple *done = dict_find(iter, MESSAGE_KEY_STREAM_DONE);
     Tuple *text = dict_find(iter, MESSAGE_KEY_STREAM_TEXT);
+    Tuple *more = dict_find(iter, MESSAGE_KEY_STREAM_APPEND);
+    Tuple *offset = dict_find(iter, MESSAGE_KEY_STREAM_OFFSET);
     if (error) {
       prv_stream_halt();
       prv_fail(ScreenDictationFailed, error->value->cstring);
     } else if (done) {
-      prv_stream_done(done->value->cstring);
+      prv_stream_done(done->value->int32 != 0);
     } else if (text) {
       prv_stream_text(text->value->cstring);
+    } else if (more && offset) {
+      prv_stream_append(more->value->cstring, offset->value->uint32);
     }
   }
   Tuple *stamp = dict_find(iter, MESSAGE_KEY_SEND_STAMP);
@@ -1282,8 +1344,8 @@ static void prv_init(void) {
   app_message_register_inbox_received(prv_inbox_received);
   app_message_register_outbox_sent(prv_outbox_sent);
   app_message_register_outbox_failed(prv_outbox_failed);
-  // Room for the text so far from the phone; the settings need far less.
-  app_message_open(STREAM_BUILD ? TRANSCRIPT_MAX + 64 : 256, app_message_outbox_size_maximum());
+  // Room for a piece of text from the phone; the settings need far less.
+  app_message_open(STREAM_BUILD ? STREAM_CHUNK_MAX + 64 : 256, app_message_outbox_size_maximum());
 #if STREAM_BUILD
   app_focus_service_subscribe(prv_stream_focus);
 #endif
