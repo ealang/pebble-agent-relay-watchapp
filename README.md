@@ -17,8 +17,8 @@ Pebble phone app. Choose a destination:
   endpoint does not require bearer authentication. HTTP is allowed only
   for a server on the phone itself.
 
-Set the URL first: changing it clears the header. Save the settings. The
-header is visible when you reopen the form. The URL and header stay in the
+Save the settings. The header stays visible when you reopen the form and
+is sent to the configured URL, even if you change it. Both values stay in the
 phone app's local settings and are not copied to the watch. System dictation
 must work on the paired phone; the Agent Relay Android app is optional.
 

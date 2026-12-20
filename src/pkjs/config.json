@@ -23,7 +23,7 @@
         "type": "input",
         "messageKey": "WEBHOOK_TOKEN",
         "label": "Bearer header",
-        "description": "Paste the full header value from Agent Relay, including Bearer. Leave blank for no authentication. Changing the URL clears this field.",
+        "description": "Paste the full header value from Agent Relay, including Bearer. Leave blank for no authentication.",
         "defaultValue": "",
         "attributes": { "type": "text", "placeholder": "Bearer <token>", "autocomplete": "off", "autocapitalize": "off", "autocorrect": "off", "spellcheck": "false" }
       }

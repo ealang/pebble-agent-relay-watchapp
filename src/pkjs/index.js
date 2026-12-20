@@ -20,9 +20,6 @@ function configurePage() {
   clayConfig.on(clayConfig.EVENTS.AFTER_BUILD, function () {
     var delay = clayConfig.getItemByMessageKey('REVIEW_DELAY');
     var sentScreen = clayConfig.getItemByMessageKey('SENT_SCREEN');
-    var url = clayConfig.getItemByMessageKey('WEBHOOK_URL');
-    var header = clayConfig.getItemByMessageKey('WEBHOOK_TOKEN');
-    var destination = url.get().trim();
     var save = clayConfig.getItemsByType('submit')[0];
     var opened = JSON.stringify(clayConfig.serialize());
 
@@ -41,14 +38,6 @@ function configurePage() {
       }
     }
 
-    // Never carry a saved bearer token over to a different destination.
-    url.on('input change', function () {
-      var next = url.get().trim();
-      if (next !== destination) {
-        destination = next;
-        header.set('');
-      }
-    });
     delay.on('change', updateSentScreen);
     clayConfig.getAllItems().forEach(function (item) {
       item.on('change', updateSave);
