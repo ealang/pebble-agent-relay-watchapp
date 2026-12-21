@@ -15,6 +15,10 @@
 // What the watch tells the phone's JavaScript about the recording.
 #define STREAM_CMD_END 1
 #define STREAM_CMD_CANCEL 2
+// STREAM_DONE distinguishes a completed transcript from deferred audio.
+#define STREAM_DONE_EMPTY 0
+#define STREAM_DONE_TEXT 1
+#define STREAM_DONE_AUDIO 2
 // Allow time for the phone to finish transcription and acknowledge the queue.
 #define SEND_TIMEOUT_MS 30000
 #define FOOTER_HEIGHT 20
@@ -46,7 +50,7 @@ static char s_transcript[TRANSCRIPT_MAX];
 // (status box, descender padding, scroll step) derives from this.
 static int16_t s_line_height;
 
-// The transcript stays in the same scroll layer through all four live states.
+// The microphone and buttons have the same lifecycle with or without live text.
 // Only Sending accepts a completion, and only Listening can initiate a send.
 typedef enum {
   ScreenConnecting,
@@ -58,6 +62,8 @@ typedef enum {
 } Screen;
 
 static Screen s_screen;
+// Losing the live preview does not stop the microphone or end the session.
+static bool s_offline;
 static bool s_exiting;
 static const GBitmap *s_bar_icons[NUM_BUTTONS];
 static AppTimer *s_answer_timer;
@@ -77,7 +83,7 @@ static bool prv_recording(void) {
 }
 
 static bool prv_showing_transcript(void) {
-  return prv_recording() || s_screen == ScreenSending || s_screen == ScreenSent;
+  return !s_offline && (prv_recording() || s_screen == ScreenSending || s_screen == ScreenSent);
 }
 
 // The firmware's body text font for the watch's Text Size setting, as used
@@ -130,7 +136,7 @@ static const char *prv_footer_text(void) {
     case ScreenConnecting: return "Connecting...";
     case ScreenListening: return "Listening";
     case ScreenSending: return "Sending...";
-    case ScreenSent: return "Sent";
+    case ScreenSent: return s_offline ? "Queued" : "Sent";
     default: return NULL;
   }
 }
@@ -140,7 +146,7 @@ static void prv_render(void) {
   layer_set_hidden(text_layer_get_layer(s_status_layer), review);
   layer_set_hidden(scroll_layer_get_layer(s_scroll_layer), !review);
   layer_set_hidden(action_bar_layer_get_layer(s_action_bar), !review);
-  layer_set_hidden(s_footer_layer, !review);
+  layer_set_hidden(s_footer_layer, prv_footer_text() == NULL);
   layer_mark_dirty(s_footer_layer);
   prv_update_action_bar();
 }
@@ -150,7 +156,28 @@ static void prv_set_screen(Screen screen) {
   prv_render();
 }
 
+// Center the one-line offline notice above the footer. Terminal status and
+// error messages retain the full four-line box without a footer.
+static void prv_position_status(bool offline) {
+  Layer *layer = text_layer_get_layer(s_status_layer);
+  GRect frame = layer_get_frame(layer);
+  GRect area = offline ? layer_get_frame(scroll_layer_get_layer(s_scroll_layer))
+                       : layer_get_bounds(window_get_root_layer(s_window));
+  frame.origin.y = area.origin.y + (area.size.h - (offline ? 1 : 4) * s_line_height) / 2;
+  layer_set_frame(layer, frame);
+}
+
+static void prv_offline(void) {
+  if (s_offline) return;
+  s_offline = true;
+  s_transcript[0] = '\0';
+  prv_position_status(true);
+  text_layer_set_text(s_status_layer, "Offline");
+  prv_render();
+}
+
 static void prv_show_status(Screen screen, const char *text) {
+  prv_position_status(false);
   strncpy(s_status_text, text, STATUS_MAX - 1);
   s_status_text[STATUS_MAX - 1] = '\0';
   text_layer_set_text(s_status_layer, s_status_text);
@@ -373,6 +400,7 @@ static void prv_stream_begin(void) {
   prv_stream_cancel_timer();
   s_stream_resume = false;
   s_stream_tries = 0;
+  s_offline = false;
   s_stream_follow = true;
   s_transcript[0] = '\0';
   s_stream_received = 0;
@@ -449,17 +477,30 @@ static void prv_inbox_received(DictionaryIterator *iter, void *context) {
     prv_fail(error->value->cstring);
     return;
   }
-  if (more && offset) {
+  if (dict_find(iter, MESSAGE_KEY_STREAM_OFFLINE)) {
+    prv_offline();
+  }
+  if (!s_offline && more && offset) {
     prv_stream_append(more->value->cstring, offset->value->uint32);
   }
   if (done && s_screen == ScreenSending) {
     prv_answer_cancel();
-    if (done->value->uint8 == 0) {
-      prv_show_status(ScreenNoSpeech, "(no speech)");
-      return;
+    switch (done->value->uint8) {
+      case STREAM_DONE_EMPTY:
+        prv_show_status(ScreenNoSpeech, "(no speech)");
+        return;
+      case STREAM_DONE_AUDIO:
+        // A timeout can cause fallback after Select, before any notice arrives.
+        prv_offline();
+        break;
+      case STREAM_DONE_TEXT:
+        s_offline = false;
+        break;
+      default:
+        prv_fail("Unknown result from phone");
+        return;
     }
-    // As in the legacy app, Sent means durably accepted by the phone.
-    // Keep the preview and scroll position; do not fetch a replacement.
+    // Both results mean durable acceptance, not Telegram delivery.
     prv_set_screen(ScreenSent);
     vibes_short_pulse();
   }

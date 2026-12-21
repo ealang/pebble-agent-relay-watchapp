@@ -2,8 +2,8 @@
 // to this JS (16 kHz mono pcm16le, one `audiostream` event per ~100 ms); it
 // goes straight out again on a WebSocket to the companion app on this phone,
 // which does the transcribing and sends back new words as they arrive.
-// The watch appends them to its preview. Only the companion needs the
-// finished transcript, which it queues when the watch ends the recording.
+// Previews are optional: the same stream keeps carrying audio when live
+// text stops. Only the companion queues the result (final text or audio).
 //
 // The messages are described in the companion's StreamSocket.
 
@@ -25,6 +25,9 @@ var RETRY_MS = 500;
 var UNREACHABLE = 'Cannot reach the phone app. Is its server on?';
 var CMD_END = 1;
 var CMD_CANCEL = 2;
+var DONE_EMPTY = 0;
+var DONE_TEXT = 1;
+var DONE_AUDIO = 2;
 
 var socket = null;     // the recording's connection
 var ready = false;     // the companion accepted the token
@@ -39,6 +42,8 @@ var idleTimer = null;
 // the start of the recording, even when the watch drops its oldest words.
 var pending = '';
 var offset = 0;
+var offline = false;   // sticky until the next recording
+var offlinePending = false;
 var closing = null;    // the message that ends the recording on the watch
 var sending = false;
 var session = 0;       // answers to an earlier recording's messages are ignored
@@ -79,6 +84,7 @@ function forget() {
   session++;
   pending = '';
   offset = 0;
+  offline = offlinePending = false;
   closing = null;
   sending = false;
 }
@@ -87,29 +93,36 @@ function forget() {
 // starts at the same offset. Drain the final words before showing Sent, but
 // do not let a failed preview transmission suppress the queue result.
 function pump() {
-  if (sending || (!closing && !pending)) return;
+  if (sending || (!closing && !offlinePending && !pending)) return;
   var mine = session;
+  // Never race an in-flight append. The final reply carries its own result,
+  // so a missed offline notice cannot delay or swallow the acknowledgment.
+  var notice = offlinePending && !closing;
   var piece = pending && (!closing || closing.flush) ? chunk(pending) : null;
-  var payload = piece ? { STREAM_APPEND: piece.text, STREAM_OFFSET: offset } : closing.payload;
+  var payload = notice ? { STREAM_OFFLINE: 1 }
+      : piece ? { STREAM_APPEND: piece.text, STREAM_OFFSET: offset } : closing.payload;
   sending = true;
   Pebble.sendAppMessage(payload, function () {
     if (mine !== session) {
       return;
     }
     sending = false;
-    if (!piece) {
+    if (notice) {
+      offlinePending = false;
+    } else if (piece) {
+      pending = pending.slice(piece.text.length);
+      offset += piece.bytes;
+    } else {
       forget();
       return;
     }
-    pending = pending.slice(piece.text.length);
-    offset += piece.bytes;
     pump();
   }, function () {
     if (mine !== session) {
       return;
     }
     if (piece && closing) closing.flush = false;
-    if (!piece && --closing.retries < 0) {
+    if (!notice && !piece && --closing.retries < 0) {
       forget();
       return;
     }
@@ -226,13 +239,22 @@ function open() {
           say({ type: 'end' });
         }
         break;
+      case 'transcription_unavailable':
+        if (!offline) {
+          offline = offlinePending = true;
+          pending = '';
+          pump();
+        }
+        break;
       case 'delta':
+        if (offline) break;
         pending += message.text;
         pump();
         break;
       case 'done':
         over = true;
-        closing = { payload: { STREAM_DONE: message.heard ? 1 : 0 }, retries: 3, flush: message.heard };
+        var result = message.deferred ? DONE_AUDIO : message.heard ? DONE_TEXT : DONE_EMPTY;
+        closing = { payload: { STREAM_DONE: result }, retries: 3, flush: result === DONE_TEXT };
         pump();
         drop();
         break;

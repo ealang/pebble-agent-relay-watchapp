@@ -148,3 +148,50 @@ test('record again starts at zero and ignores a late acknowledgment from the fir
   assert.equal(second.closed, true);
   assert.equal(app.messages.length, 0);
 });
+
+test('offline recording keeps streaming, including after a focus interruption', () => {
+  const app = phone();
+  app.save(local, 'Bearer demo');
+  const socket = app.start();
+  socket.receive({ type: 'transcription_unavailable' });
+  const notice = app.messages.shift();
+  assert.equal(notice.STREAM_OFFLINE, 1);
+  notice.ack();
+  app.emit('audiostream', { data: 'AQI=' });
+  app.emit('audiostreamstart');
+  app.emit('audiostream', { data: 'AwQ=' });
+  socket.receive({ type: 'transcription_unavailable' });
+  socket.receive({ type: 'delta', text: 'stale' });
+  assert.equal(app.messages.length, 0);
+  app.emit('appmessage', { payload: { STREAM_CMD: 1 } });
+  assert.equal(app.sockets.length, 1);
+  assert.deepEqual(socket.sent.slice(1), [
+    { type: 'audio', data: 'AQI=' }, { type: 'audio', data: 'AwQ=' }, { type: 'end' },
+  ]);
+  socket.receive({ type: 'done', heard: true, deferred: true });
+  assert.equal(socket.closed, true);
+  const result = app.messages.shift();
+  assert.equal(result.STREAM_DONE, 2);
+  result.ack();
+  const next = app.start();
+  next.receive({ type: 'delta', text: 'new' });
+  assert.equal(app.messages[0].STREAM_APPEND, 'new');
+  assert.equal(app.messages[0].STREAM_OFFSET, 0);
+});
+
+test('cancel discards an offline session and ignores late acknowledgments', () => {
+  const app = phone();
+  app.save(local, 'Bearer demo');
+  const socket = app.start();
+  socket.receive({ type: 'transcription_unavailable' });
+  const notice = app.messages.shift();
+  app.emit('appmessage', { payload: { STREAM_CMD: 2 } });
+  assert.equal(socket.sent.at(-1).type, 'cancel');
+  assert.equal(socket.closed, true);
+  const next = app.start();
+  notice.ack();
+  socket.receive({ type: 'done', heard: true, deferred: true });
+  next.receive({ type: 'delta', text: 'fresh' });
+  assert.equal(app.messages.length, 1);
+  assert.equal(app.messages[0].STREAM_APPEND, 'fresh');
+});

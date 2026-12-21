@@ -32,13 +32,13 @@ function recording(version = 2) {
   assert.equal(socket.last.version, 2);
   receive({ type: 'ready', version });
   return {
-    messages,
+    messages, receive,
     delta(text) { receive({ type: 'delta', text }); },
     retry() { retries.shift()(); },
-    done(heard) {
+    done(heard, deferred) {
       handlers.appmessage({ payload: { STREAM_CMD: 1 } });
       assert.equal(socket.last.type, 'end');
-      receive({ type: 'done', heard });
+      receive({ type: 'done', heard, deferred });
     },
   };
 }
@@ -109,4 +109,59 @@ test('failed preview delivery cannot hold the Sent result hostage', () => {
   messages.shift().nack();
   retry();
   assert.equal(messages.shift().STREAM_DONE, 1);
+});
+
+test('offline notice follows an in-flight preview but drops the entire backlog', () => {
+  const { delta, messages, receive, done } = recording();
+  delta('in flight');
+  delta(' waiting');
+  receive({ type: 'transcription_unavailable' });
+  delta('stale');
+  assert.equal(messages.length, 1);
+  messages.shift().ack();
+  const notice = messages.shift();
+  assert.equal(notice.STREAM_OFFLINE, 1);
+  done(true, true);
+  assert.equal(messages.length, 0);
+  notice.ack();
+  assert.equal(messages.shift().STREAM_DONE, 2);
+});
+
+test('a lost offline notification retries but never blocks the queue result', () => {
+  const { messages, receive, done, retry } = recording();
+  receive({ type: 'transcription_unavailable' });
+  messages.shift().nack();
+  retry();
+  const notice = messages.shift();
+  assert.equal(notice.STREAM_OFFLINE, 1);
+  done(true, true);
+  notice.nack();
+  retry();
+  const queued = messages.shift();
+  assert.equal(queued.STREAM_DONE, 2);
+  queued.nack();
+  retry();
+  assert.equal(messages.shift().STREAM_DONE, 2);
+});
+
+test('deferred completion supersedes pending text even without an offline notice', () => {
+  const { delta, messages, done } = recording();
+  delta('early');
+  delta(' and late');
+  done(true, true);
+  messages.shift().ack();
+  assert.equal(messages.shift().STREAM_DONE, 2);
+});
+
+test('silence and terminal phone errors are not mistaken for queued audio', () => {
+  for (const error of [false, true]) {
+    const { receive, messages, done } = recording();
+    receive({ type: 'transcription_unavailable' });
+    if (error) receive({ type: 'error', message: 'Storage full' });
+    else done(false);
+    messages.shift().ack();
+    const result = messages.shift();
+    if (error) assert.match(result.STREAM_ERROR, /Storage full/);
+    else assert.equal(result.STREAM_DONE, 0);
+  }
 });

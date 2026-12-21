@@ -10,18 +10,26 @@ gabbro, firmware 4.43 or later). The `legacy` branch uses Pebble dictation.
 
 In [Agent Relay for Android](https://github.com/ealang/pebble-agent-relay-android),
 choose a Telegram chat, set up live transcription and enable the webhook server.
-In the watchapp settings, paste Android's webhook URL into **Server URL** and
-copy the **Bearer header** value. The watchapp accepts the base address
-(e.g. `http://127.0.0.1:8911`) or the full URL ending in `/index`. It uses
+In the watchapp settings, paste the Agent Relay **Server URL** (e.g.
+`http://127.0.0.1:8911`) and **Bearer header**. Existing addresses ending
+in `/index` are normalized to the base address. The watchapp uses
 the local server's `/stream` endpoint. The microphone requires permission
 in the Pebble app.
 
 - **Listening:** speak and scroll through the live text. Select finishes and
   sends; Back cancels. Scroll to the bottom to follow new words again.
-- **Sending:** the phone finishes transcribing and queues the message.
+- **Offline:** if live transcription becomes unavailable, the preview disappears.
+  Keep speaking. The phone continues recording; Select submits and Back cancels.
+- **Sending:** the phone queues either the completed text or the full recording.
 - **Sent:** the phone has accepted the message for delivery, not necessarily
   delivered it to Telegram. Scroll to review, press Select to close or Back
   to start another recording.
+- **Queued:** the phone has saved the recording to transcribe and send later.
+  You can close with Select or start another recording with Back.
+
+Offline recording requires a companion build that supports deferred transcription.
+Keep the watch connected to the phone until it confirms submission. This is
+not a fallback for a lost phone connection.
 
 The watch retains the most recent part of long previews. Trimming the preview
 does not shorten the message on the phone. Live transcription needs an internet
