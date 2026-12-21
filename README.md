@@ -18,7 +18,7 @@ in the Pebble app.
 
 - **Listening:** speak and scroll through the live text. Select finishes and
   sends; Back cancels. Scroll to the bottom to follow new words again.
-- **Offline:** if live transcription becomes unavailable, the preview disappears.
+- **Offline (Transcription unavailable):** the notice replaces the live preview.
   Keep speaking. The phone continues recording; Select submits and Back cancels.
 - **Sending:** the phone queues either the completed text or the full recording.
 - **Sent:** the phone has accepted the message for delivery, not necessarily

@@ -35,6 +35,7 @@ static Window *s_window;
 static Window *s_gate_window;
 static TextLayer *s_gate_text;
 static TextLayer *s_status_layer;
+static TextLayer *s_offline_detail;
 static ScrollLayer *s_scroll_layer;
 static TextLayer *s_transcript_layer;
 static Layer *s_footer_layer;
@@ -144,6 +145,7 @@ static const char *prv_footer_text(void) {
 static void prv_render(void) {
   bool review = prv_showing_transcript();
   layer_set_hidden(text_layer_get_layer(s_status_layer), review);
+  layer_set_hidden(text_layer_get_layer(s_offline_detail), !s_offline || !prv_footer_text());
   layer_set_hidden(scroll_layer_get_layer(s_scroll_layer), !review);
   layer_set_hidden(action_bar_layer_get_layer(s_action_bar), !review);
   layer_set_hidden(s_footer_layer, prv_footer_text() == NULL);
@@ -156,14 +158,21 @@ static void prv_set_screen(Screen screen) {
   prv_render();
 }
 
-// Center the one-line offline notice above the footer. Terminal status and
-// error messages retain the full four-line box without a footer.
+// Center the title and its wrapped explanation together above the footer.
+// Terminal messages retain the full four-line box without a footer.
 static void prv_position_status(bool offline) {
   Layer *layer = text_layer_get_layer(s_status_layer);
   GRect frame = layer_get_frame(layer);
   GRect area = offline ? layer_get_frame(scroll_layer_get_layer(s_scroll_layer))
                        : layer_get_bounds(window_get_root_layer(s_window));
-  frame.origin.y = area.origin.y + (area.size.h - (offline ? 1 : 4) * s_line_height) / 2;
+  int16_t height = offline ? s_line_height + 4 + text_layer_get_content_size(s_offline_detail).h
+                           : 4 * s_line_height;
+  frame.origin.y = area.origin.y + (area.size.h - height) / 2;
+  if (offline) {
+    GRect detail = frame;
+    detail.origin.y += s_line_height + 4;
+    layer_set_frame(text_layer_get_layer(s_offline_detail), detail);
+  }
   layer_set_frame(layer, frame);
 }
 
@@ -567,6 +576,14 @@ static void prv_window_load(Window *window) {
   text_layer_set_background_color(s_status_layer, GColorClear);
   layer_add_child(root, text_layer_get_layer(s_status_layer));
 
+  s_offline_detail = text_layer_create(layer_get_frame(text_layer_get_layer(s_status_layer)));
+  text_layer_set_text_alignment(s_offline_detail, GTextAlignmentCenter);
+  text_layer_set_font(s_offline_detail, fonts_get_system_font(FONT_KEY_GOTHIC_18));
+  text_layer_set_background_color(s_offline_detail, GColorClear);
+  text_layer_set_text(s_offline_detail, "(Transcription unavailable)");
+  layer_set_hidden(text_layer_get_layer(s_offline_detail), true);
+  layer_add_child(root, text_layer_get_layer(s_offline_detail));
+
   // The transcript sits beside the action bar as on the firmware's dictation
   // review: a 4 px margin, left-aligned on rectangular screens and
   // right-aligned against the curved bar on round ones. The bar is invisible,
@@ -623,6 +640,7 @@ static void prv_window_unload(Window *window) {
   layer_destroy(s_footer_layer);
   text_layer_destroy(s_transcript_layer);
   scroll_layer_destroy(s_scroll_layer);
+  text_layer_destroy(s_offline_detail);
   text_layer_destroy(s_status_layer);
 }
 
