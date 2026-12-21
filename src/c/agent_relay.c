@@ -35,7 +35,6 @@ static Window *s_window;
 static Window *s_gate_window;
 static TextLayer *s_gate_text;
 static TextLayer *s_status_layer;
-static TextLayer *s_offline_detail;
 static ScrollLayer *s_scroll_layer;
 static TextLayer *s_transcript_layer;
 static Layer *s_footer_layer;
@@ -47,8 +46,7 @@ static GBitmap *s_icon_down;
 static char s_status_text[STATUS_MAX];
 static char s_transcript[TRANSCRIPT_MAX];
 
-// One line of the chosen font, measured at load. Everything sized to the text
-// (status box, descender padding, scroll step) derives from this.
+// One line of the chosen font, used to pad the end of the transcript.
 static int16_t s_line_height;
 
 // The microphone and buttons have the same lifecycle with or without live text.
@@ -145,7 +143,6 @@ static const char *prv_footer_text(void) {
 static void prv_render(void) {
   bool review = prv_showing_transcript();
   layer_set_hidden(text_layer_get_layer(s_status_layer), review);
-  layer_set_hidden(text_layer_get_layer(s_offline_detail), !s_offline || !prv_footer_text());
   layer_set_hidden(scroll_layer_get_layer(s_scroll_layer), !review);
   layer_set_hidden(action_bar_layer_get_layer(s_action_bar), !review);
   layer_set_hidden(s_footer_layer, prv_footer_text() == NULL);
@@ -158,38 +155,51 @@ static void prv_set_screen(Screen screen) {
   prv_render();
 }
 
-// Center the title and its wrapped explanation together above the footer.
-// Terminal messages retain the full four-line box without a footer.
-static void prv_position_status(bool offline) {
-  Layer *layer = text_layer_get_layer(s_status_layer);
-  GRect frame = layer_get_frame(layer);
-  GRect area = offline ? layer_get_frame(scroll_layer_get_layer(s_scroll_layer))
-                       : layer_get_bounds(window_get_root_layer(s_window));
-  int16_t height = offline ? s_line_height + 4 + text_layer_get_content_size(s_offline_detail).h
-                           : 4 * s_line_height;
-  frame.origin.y = area.origin.y + (area.size.h - height) / 2;
-  if (offline) {
-    GRect detail = frame;
-    detail.origin.y += s_line_height + 4;
-    layer_set_frame(text_layer_get_layer(s_offline_detail), detail);
+// The launch prompt, offline notice, no-speech result and errors all use
+// the same Medium font. Only the available area changes when there is a footer.
+static TextLayer *prv_create_status(Layer *parent) {
+  TextLayer *label = text_layer_create(layer_get_bounds(parent));
+  text_layer_set_font(label, fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD));
+  text_layer_set_text_alignment(label, GTextAlignmentCenter);
+  text_layer_set_background_color(label, GColorClear);
+  layer_add_child(parent, text_layer_get_layer(label));
+  return label;
+}
+
+static void prv_layout_status(TextLayer *label, GRect area, const char *text) {
+  int16_t inset = PBL_IF_ROUND_ELSE(18, 4);
+  area.origin.x += inset;
+  area.size.w -= 2 * inset;
+
+  // Measure with the entire available height, not the last message's frame.
+  Layer *layer = text_layer_get_layer(label);
+  layer_set_frame(layer, area);
+  text_layer_set_text(label, text);
+  int16_t height = text_layer_get_content_size(label).h;
+  if (height < area.size.h) {
+    int16_t top = (area.size.h - height) / 2;
+    // Gothic 24 Bold has more space above the glyphs than below them.
+    // Lift the visible text without moving a long message above the screen.
+    top = top > 5 ? top - 5 : 0;
+    area.origin.y += top;
+    area.size.h -= top;  // leave room for descenders on the last line
+    layer_set_frame(layer, area);
   }
-  layer_set_frame(layer, frame);
 }
 
 static void prv_offline(void) {
   if (s_offline) return;
   s_offline = true;
   s_transcript[0] = '\0';
-  prv_position_status(true);
-  text_layer_set_text(s_status_layer, "Offline");
+  prv_layout_status(s_status_layer, layer_get_frame(scroll_layer_get_layer(s_scroll_layer)),
+                    "Offline\n(Transcription unavailable)");
   prv_render();
 }
 
 static void prv_show_status(Screen screen, const char *text) {
-  prv_position_status(false);
   strncpy(s_status_text, text, STATUS_MAX - 1);
   s_status_text[STATUS_MAX - 1] = '\0';
-  text_layer_set_text(s_status_layer, s_status_text);
+  prv_layout_status(s_status_layer, layer_get_bounds(window_get_root_layer(s_window)), s_status_text);
   prv_set_screen(screen);
 }
 
@@ -564,25 +574,7 @@ static void prv_window_load(Window *window) {
   GFont font = prv_content_font();
   s_line_height = prv_measure_line_height(font);
 
-  // Up to four lines of status text, centered on screen; failure messages
-  // can run long. Round screens inset further so the outer lines fit.
-  int16_t status_h = s_line_height * 4;
-  int16_t status_inset = PBL_IF_ROUND_ELSE(18, 4);
-  s_status_layer = text_layer_create(
-      GRect(status_inset, (bounds.size.h - status_h) / 2,
-            bounds.size.w - 2 * status_inset, status_h));
-  text_layer_set_text_alignment(s_status_layer, GTextAlignmentCenter);
-  text_layer_set_font(s_status_layer, font);
-  text_layer_set_background_color(s_status_layer, GColorClear);
-  layer_add_child(root, text_layer_get_layer(s_status_layer));
-
-  s_offline_detail = text_layer_create(layer_get_frame(text_layer_get_layer(s_status_layer)));
-  text_layer_set_text_alignment(s_offline_detail, GTextAlignmentCenter);
-  text_layer_set_font(s_offline_detail, fonts_get_system_font(FONT_KEY_GOTHIC_18));
-  text_layer_set_background_color(s_offline_detail, GColorClear);
-  text_layer_set_text(s_offline_detail, "(Transcription unavailable)");
-  layer_set_hidden(text_layer_get_layer(s_offline_detail), true);
-  layer_add_child(root, text_layer_get_layer(s_offline_detail));
+  s_status_layer = prv_create_status(root);
 
   // The transcript sits beside the action bar as on the firmware's dictation
   // review: a 4 px margin, left-aligned on rectangular screens and
@@ -640,7 +632,6 @@ static void prv_window_unload(Window *window) {
   layer_destroy(s_footer_layer);
   text_layer_destroy(s_transcript_layer);
   scroll_layer_destroy(s_scroll_layer);
-  text_layer_destroy(s_offline_detail);
   text_layer_destroy(s_status_layer);
 }
 
@@ -678,16 +669,8 @@ static void prv_gate_click_config(void *context) {
 
 static void prv_gate_window_load(Window *window) {
   Layer *root = window_get_root_layer(window);
-  GRect bounds = layer_get_bounds(root);
-  GFont font = prv_content_font();
-  int16_t h = prv_measure_line_height(font) * 2;
-  int16_t inset = PBL_IF_ROUND_ELSE(18, 4);
-  s_gate_text = text_layer_create(
-      GRect(inset, (bounds.size.h - h) / 2, bounds.size.w - 2 * inset, h));
-  text_layer_set_text(s_gate_text, "Press to continue");
-  text_layer_set_text_alignment(s_gate_text, GTextAlignmentCenter);
-  text_layer_set_font(s_gate_text, font);
-  layer_add_child(root, text_layer_get_layer(s_gate_text));
+  s_gate_text = prv_create_status(root);
+  prv_layout_status(s_gate_text, layer_get_bounds(root), "Press to continue");
 }
 
 static void prv_gate_window_unload(Window *window) {
