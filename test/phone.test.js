@@ -55,7 +55,7 @@ test('old port and token migrate to the copy fields without exposing settings to
   ]) {
     const app = phone(storage);
     assert.deepEqual(JSON.parse(storage['clay-settings']), {
-      WEBHOOK_URL: 'http://127.0.0.1:9123/index', WEBHOOK_TOKEN: 'Bearer demo',
+      WEBHOOK_URL: 'http://127.0.0.1:9123', WEBHOOK_TOKEN: 'Bearer demo',
     });
     assert.equal(storage.stream_token, undefined);
     const socket = app.start();
@@ -63,6 +63,31 @@ test('old port and token migrate to the copy fields without exposing settings to
     assert.equal(socket.sent[0].token, 'demo');
     assert.equal(app.messages.length, 0);
   }
+});
+
+test('base addresses and Android webhook URLs normalize to the same local server', () => {
+  const base = 'http://127.0.0.1:8911';
+  for (const url of [base, base + '/', local, local + '/', '  http://localhost:8911/index  ']) {
+    const storage = {};
+    const app = phone(storage);
+    app.save(url, 'Bearer demo');
+    assert.equal(JSON.parse(storage['clay-settings']).WEBHOOK_URL, base);
+    const socket = phone(storage).start();
+    assert.equal(socket.url, 'ws://127.0.0.1:8911/stream');
+    assert.equal(socket.sent[0].token, 'demo');
+  }
+});
+
+test('existing webhook settings keep the custom port and header on upgrade', () => {
+  const storage = { 'clay-settings': JSON.stringify({
+    WEBHOOK_URL: 'http://127.0.0.1:9021/index', WEBHOOK_TOKEN: 'Bearer demo',
+  }) };
+  const app = phone(storage);
+  assert.deepEqual(JSON.parse(storage['clay-settings']), {
+    WEBHOOK_URL: 'http://127.0.0.1:9021', WEBHOOK_TOKEN: 'Bearer demo',
+  });
+  assert.equal(app.start().url, 'ws://127.0.0.1:9021/stream');
+  assert.equal(app.messages.length, 0);
 });
 
 test('saved header survives reopening and URL edits; clearing it stays cleared', () => {
@@ -86,11 +111,12 @@ test('saved header survives reopening and URL edits; clearing it stays cleared',
 });
 
 test('invalid or remote URLs never get audio or the bearer token', () => {
-  for (const url of ['', 'https://example.invalid/index', local + 'x', 'http://127.0.0.1:65536/index']) {
+  for (const url of ['', 'https://example.invalid/index', 'http://example.invalid:8911',
+    'http://127.0.0.1:8911@other.invalid', 'http://127.0.0.1:0', local + 'x', 'http://127.0.0.1:65536/index']) {
     const app = phone();
     app.save(url, 'Bearer demo');
     app.emit('audiostreamstart');
-    assert.match(app.messages[0].STREAM_ERROR, /webhook URL/);
+    assert.match(app.messages[0].STREAM_ERROR, /server URL/);
     assert.equal(app.sockets.length, 0);
   }
 });

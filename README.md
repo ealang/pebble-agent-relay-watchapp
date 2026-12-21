@@ -10,9 +10,11 @@ gabbro, firmware 4.43 or later). The `legacy` branch uses Pebble dictation.
 
 In [Agent Relay for Android](https://github.com/ealang/pebble-agent-relay-android),
 choose a Telegram chat, set up live transcription and enable the webhook server.
-Copy the webhook URL and bearer header into the watchapp settings. The phone
-uses the same local server for the audio stream. The microphone requires
-permission in the Pebble app.
+In the watchapp settings, paste Android's webhook URL into **Server URL** and
+copy the **Bearer header** value. The watchapp accepts the base address
+(e.g. `http://127.0.0.1:8911`) or the full URL ending in `/index`. It uses
+the local server's `/stream` endpoint. The microphone requires permission
+in the Pebble app.
 
 - **Listening:** speak and scroll through the live text. Select finishes and
   sends; Back cancels. Scroll to the bottom to follow new words again.

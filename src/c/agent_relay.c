@@ -34,12 +34,8 @@ static TextLayer *s_status_layer;
 static ScrollLayer *s_scroll_layer;
 static TextLayer *s_transcript_layer;
 static Layer *s_footer_layer;
-static Layer *s_mic_layer;
-// The standard action bar, as on the firmware's dictation review, with that
-// screen's own icons recoloured black. Its background is clear, so it is
-// invisible except for icons, which appear only for what the buttons do.
+// Only scroll arrows are visible; Select still sends without an icon.
 static ActionBarLayer *s_action_bar;
-static GBitmap *s_icon_check;
 static GBitmap *s_icon_up;
 static GBitmap *s_icon_down;
 
@@ -122,7 +118,6 @@ static void prv_set_bar_icon(ButtonId button, const GBitmap *icon) {
 }
 
 static void prv_update_action_bar(void) {
-  prv_set_bar_icon(BUTTON_ID_SELECT, s_screen == ScreenListening ? s_icon_check : NULL);
   GPoint offset = scroll_layer_get_content_offset(s_scroll_layer);
   int16_t visible_h = layer_get_bounds(scroll_layer_get_layer(s_scroll_layer)).size.h;
   int16_t content_h = scroll_layer_get_content_size(s_scroll_layer).h;
@@ -147,7 +142,6 @@ static void prv_render(void) {
   layer_set_hidden(action_bar_layer_get_layer(s_action_bar), !review);
   layer_set_hidden(s_footer_layer, !review);
   layer_mark_dirty(s_footer_layer);
-  layer_set_hidden(s_mic_layer, s_screen != ScreenListening || s_transcript[0] != '\0');
   prv_update_action_bar();
 }
 
@@ -204,20 +198,6 @@ static void prv_footer_update(Layer *layer, GContext *ctx) {
   strip.size.h = FOOTER_HEIGHT;
   graphics_draw_text(ctx, footer, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD), strip,
                      GTextOverflowModeFill, GTextAlignmentCenter, NULL);
-}
-
-// A capsule in a cradle on a stand, centred on the screen.
-static void prv_mic_update(Layer *layer, GContext *ctx) {
-  GPoint c = grect_center_point(&GRect(0, 0, layer_get_bounds(layer).size.w,
-                                       layer_get_bounds(layer).size.h));
-  graphics_context_set_fill_color(ctx, GColorBlack);
-  graphics_context_set_stroke_color(ctx, GColorBlack);
-  graphics_context_set_stroke_width(ctx, 3);
-  graphics_fill_rect(ctx, GRect(c.x - 8, c.y - 24, 16, 30), 8, GCornersAll);
-  graphics_draw_arc(ctx, GRect(c.x - 14, c.y - 16, 28, 28), GOvalScaleModeFitCircle,
-                    DEG_TO_TRIGANGLE(90), DEG_TO_TRIGANGLE(270));
-  graphics_draw_line(ctx, GPoint(c.x, c.y + 12), GPoint(c.x, c.y + 21));
-  graphics_draw_line(ctx, GPoint(c.x - 7, c.y + 21), GPoint(c.x + 7, c.y + 21));
 }
 
 typedef enum {
@@ -475,7 +455,7 @@ static void prv_inbox_received(DictionaryIterator *iter, void *context) {
   if (done && s_screen == ScreenSending) {
     prv_answer_cancel();
     if (done->value->uint8 == 0) {
-      prv_show_status(ScreenNoSpeech, "[No speech detected]");
+      prv_show_status(ScreenNoSpeech, "(no speech)");
       return;
     }
     // As in the legacy app, Sent means durably accepted by the phone.
@@ -579,12 +559,6 @@ static void prv_window_load(Window *window) {
   layer_set_hidden(s_footer_layer, true);
   layer_add_child(root, s_footer_layer);
 
-  s_mic_layer = layer_create(GRect(0, TOP_MARGIN, bounds.size.w, footer_top - TOP_MARGIN));
-  layer_set_update_proc(s_mic_layer, prv_mic_update);
-  layer_set_hidden(s_mic_layer, true);
-  layer_add_child(root, s_mic_layer);
-
-  s_icon_check = gbitmap_create_with_resource(RESOURCE_ID_ICON_CHECK);
   s_icon_up = gbitmap_create_with_resource(RESOURCE_ID_ICON_UP);
   s_icon_down = gbitmap_create_with_resource(RESOURCE_ID_ICON_DOWN);
   s_action_bar = action_bar_layer_create();
@@ -603,10 +577,8 @@ static void prv_window_unload(Window *window) {
   prv_answer_cancel();
   prv_stream_halt();
   action_bar_layer_destroy(s_action_bar);
-  gbitmap_destroy(s_icon_check);
   gbitmap_destroy(s_icon_up);
   gbitmap_destroy(s_icon_down);
-  layer_destroy(s_mic_layer);
   layer_destroy(s_footer_layer);
   text_layer_destroy(s_transcript_layer);
   scroll_layer_destroy(s_scroll_layer);

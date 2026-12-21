@@ -33,7 +33,6 @@
     "resources": {
       "media": [
         { "type": "bitmap", "name": "IMAGE_MENU_ICON", "file": "images/menu_icon.png", "menuIcon": true },
-        { "type": "bitmap", "name": "ICON_CHECK", "file": "images/icon_check.png" },
         { "type": "bitmap", "name": "ICON_UP", "file": "images/icon_up.png" },
         { "type": "bitmap", "name": "ICON_DOWN", "file": "images/icon_down.png" }
       ]

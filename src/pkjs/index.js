@@ -46,7 +46,7 @@ function applySettings() {
   var url = old.WEBHOOK_URL;
   if (url === undefined) {
     var port = old.STREAM_PORT || localStorage.getItem('stream_port') || 8911;
-    url = 'http://127.0.0.1:' + String(port).trim() + '/index';
+    url = 'http://127.0.0.1:' + String(port).trim();
   }
   var header = old.WEBHOOK_TOKEN;
   if (header === undefined) {
@@ -54,10 +54,10 @@ function applySettings() {
   }
   var token = String(header).trim().replace(/^Bearer(?:\s+|$)/i, '');
   var settings = {
-    WEBHOOK_URL: String(url).trim(),
+    // Keep the original storage key so existing installations upgrade in place.
+    WEBHOOK_URL: stream.configure(String(url).trim(), token),
     WEBHOOK_TOKEN: token ? 'Bearer ' + token : ''
   };
-  stream.configure(settings.WEBHOOK_URL, token);
   var saved = JSON.stringify(settings);
   if (localStorage.getItem('clay-settings') !== saved) {
     localStorage.setItem('clay-settings', saved);

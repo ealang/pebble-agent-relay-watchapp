@@ -43,13 +43,19 @@ var closing = null;    // the message that ends the recording on the watch
 var sending = false;
 var session = 0;       // answers to an earlier recording's messages are ignored
 
-// Android exposes /index and /stream on the same loopback listener.
-// Never forward the microphone or token to an arbitrary webhook address.
+// Accept either the local server or the /index URL copied from Android.
+// Store just the address. Leave invalid input editable but never connect to it.
 function configure(url, newToken) {
-  var match = /^http:\/\/(?:127\.0\.0\.1|localhost):(\d{1,5})\/index\/?$/i.exec(url);
+  var match = /^http:\/\/(?:127\.0\.0\.1|localhost):(\d{1,5})(?:\/index)?\/?$/i.exec(url);
   var port = match && Number(match[1]);
-  streamUrl = port > 0 && port <= 65535 ? 'ws://127.0.0.1:' + port + '/stream' : null;
+  if (!port || port > 65535) {
+    streamUrl = null;
+    token = '';
+    return url;
+  }
+  streamUrl = 'ws://127.0.0.1:' + port + '/stream';
   token = newToken;
+  return 'http://127.0.0.1:' + port;
 }
 
 // --- To the watch -------------------------------------------------------------
@@ -276,7 +282,7 @@ function toBase64(data) {
 // took the screen), so a connection that is still up is carried on with.
 Pebble.addEventListener('audiostreamstart', function () {
   if (!streamUrl || !token) {
-    fail(!streamUrl ? 'Check the webhook URL in settings' : 'Set the bearer header in settings');
+    fail(!streamUrl ? 'Check the server URL in settings' : 'Set the bearer header in settings');
     return;
   }
   if (socket && ended) {

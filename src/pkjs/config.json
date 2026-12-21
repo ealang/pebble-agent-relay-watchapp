@@ -14,9 +14,9 @@
       {
         "type": "input",
         "messageKey": "WEBHOOK_URL",
-        "label": "Webhook URL",
-        "description": "Enter the webhook URL for Agent Relay on the phone.",
-        "defaultValue": "http://127.0.0.1:8911/index",
+        "label": "Server URL",
+        "description": "Enter the server address or paste the webhook URL from Agent Relay.",
+        "defaultValue": "http://127.0.0.1:8911",
         "attributes": { "type": "url", "autocapitalize": "off", "autocorrect": "off", "spellcheck": "false" }
       },
       {
