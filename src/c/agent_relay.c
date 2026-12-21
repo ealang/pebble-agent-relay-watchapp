@@ -156,10 +156,10 @@ static void prv_set_screen(Screen screen) {
 }
 
 // The launch prompt, offline notice, no-speech result and errors all use
-// the same Medium font. Only the available area changes when there is a footer.
-static TextLayer *prv_create_status(Layer *parent) {
+// the transcript font. Only the available area changes when there is a footer.
+static TextLayer *prv_create_status(Layer *parent, GFont font) {
   TextLayer *label = text_layer_create(layer_get_bounds(parent));
-  text_layer_set_font(label, fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD));
+  text_layer_set_font(label, font);
   text_layer_set_text_alignment(label, GTextAlignmentCenter);
   text_layer_set_background_color(label, GColorClear);
   layer_add_child(parent, text_layer_get_layer(label));
@@ -178,7 +178,7 @@ static void prv_layout_status(TextLayer *label, GRect area, const char *text) {
   int16_t height = text_layer_get_content_size(label).h;
   if (height < area.size.h) {
     int16_t top = (area.size.h - height) / 2;
-    // Gothic 24 Bold has more space above the glyphs than below them.
+    // The Gothic fonts have more space above the glyphs than below them.
     // Lift the visible text without moving a long message above the screen.
     top = top > 5 ? top - 5 : 0;
     area.origin.y += top;
@@ -574,7 +574,7 @@ static void prv_window_load(Window *window) {
   GFont font = prv_content_font();
   s_line_height = prv_measure_line_height(font);
 
-  s_status_layer = prv_create_status(root);
+  s_status_layer = prv_create_status(root, font);
 
   // The transcript sits beside the action bar as on the firmware's dictation
   // review: a 4 px margin, left-aligned on rectangular screens and
@@ -669,7 +669,7 @@ static void prv_gate_click_config(void *context) {
 
 static void prv_gate_window_load(Window *window) {
   Layer *root = window_get_root_layer(window);
-  s_gate_text = prv_create_status(root);
+  s_gate_text = prv_create_status(root, prv_content_font());
   prv_layout_status(s_gate_text, layer_get_bounds(root), "Press to continue");
 }
 
