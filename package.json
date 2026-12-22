@@ -29,7 +29,8 @@
       "STREAM_DONE": 10010,
       "STREAM_APPEND": 10013,
       "STREAM_OFFSET": 10014,
-      "STREAM_OFFLINE": 10015
+      "STREAM_OFFLINE": 10015,
+      "STREAM_SESSION": 10016
     },
     "resources": {
       "media": [

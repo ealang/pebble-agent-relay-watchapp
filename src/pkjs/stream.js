@@ -12,9 +12,10 @@ var streamUrl = null;
 var token = '';
 // The companion's listener drops a connection that is silent for 5 s.
 var PING_MS = 2000;
-// With no audio and no word from the watch for this long, the recording has
-// been abandoned (the watchapp was closed), and the connection goes.
+// Bound abandoned recordings and the wait for a queue result.
 var IDLE_MS = 15000;
+// Select and the last microphone packets travel independently.
+var DRAIN_MS = 5000;
 // Audio held while the connection opens: 10 s of it.
 var MAX_WAITING = 100;
 // The most text the watch is sent in one message, in bytes of UTF-8; its
@@ -25,16 +26,17 @@ var RETRY_MS = 500;
 var UNREACHABLE = 'Cannot reach the phone app. Is its server on?';
 var CMD_END = 1;
 var CMD_CANCEL = 2;
+var CMD_START = 3;
 var DONE_EMPTY = 0;
 var DONE_TEXT = 1;
 var DONE_AUDIO = 2;
 
 var socket = null;     // the recording's connection
 var ready = false;     // the companion accepted the token
-var over = false;      // ended or cancelled: a close is expected
-var ended = false;     // the watch ended the recording; `done` is awaited
+var ended = false;     // Select received
+var endSent = false;   // all audio forwarded, waiting for the queue result
+var mic = 'idle';      // idle, active, or stopped (also during focus loss)
 var waiting = [];      // audio that arrived before `ready`
-var endWaiting = false;
 var pingTimer = null;
 var idleTimer = null;
 
@@ -46,7 +48,8 @@ var offline = false;   // sticky until the next recording
 var offlinePending = false;
 var closing = null;    // the message that ends the recording on the watch
 var sending = false;
-var session = 0;       // answers to an earlier recording's messages are ignored
+var session = 0;       // watch-supplied ID, also guards late callbacks
+var lastSession = 0;   // never reopen an old recording on a delayed START
 
 // Accept either the local server or the /index URL copied from Android.
 // Store just the address. Leave invalid input editable but never connect to it.
@@ -81,7 +84,7 @@ function chunk(text) {
 }
 
 function forget() {
-  session++;
+  session = 0;
   pending = '';
   offset = 0;
   offline = offlinePending = false;
@@ -93,7 +96,7 @@ function forget() {
 // starts at the same offset. Drain the final words before showing Sent, but
 // do not let a failed preview transmission suppress the queue result.
 function pump() {
-  if (sending || (!closing && !offlinePending && !pending)) return;
+  if (!session || sending || (!closing && !offlinePending && !pending)) return;
   var mine = session;
   // Never race an in-flight append. The final reply carries its own result,
   // so a missed offline notice cannot delay or swallow the acknowledgment.
@@ -101,6 +104,7 @@ function pump() {
   var piece = pending && (!closing || closing.flush) ? chunk(pending) : null;
   var payload = notice ? { STREAM_OFFLINE: 1 }
       : piece ? { STREAM_APPEND: piece.text, STREAM_OFFSET: offset } : closing.payload;
+  payload.STREAM_SESSION = mine;
   sending = true;
   Pebble.sendAppMessage(payload, function () {
     if (mine !== session) {
@@ -155,7 +159,8 @@ function drop() {
   socket = null;
   ready = false;
   waiting = [];
-  endWaiting = false;
+  mic = 'idle';
+  endSent = false;
   ended = false;
   if (old) {
     try { old.close(); } catch (e) { /* already closed */ }
@@ -168,24 +173,29 @@ function say(message) {
 
 function touch() {
   clearTimeout(idleTimer);
+  var draining = ended && mic !== 'stopped';
   idleTimer = setTimeout(function () {
-    if (socket && ready) {
-      over = true;
-      say({ type: 'cancel' });
-    }
-    var wasEnded = ended;
+    if (socket && ready) say({ type: 'cancel' });
+    var error = draining ? 'Microphone did not finish. Not sent.'
+        : ended ? 'No answer from the phone app'
+        : socket ? 'Recording interrupted. Not sent.' : null;
     drop();
-    if (wasEnded) {
-      // The watch is waiting to hear that its recording was sent.
-      fail('No answer from the phone app');
-    } else {
-      forget();
-    }
-  }, IDLE_MS);
+    if (error) fail(error);
+  }, draining ? DRAIN_MS : IDLE_MS);
+}
+
+// Wait for all three in any order. A stop without Select can be a
+// notification; Select without a stop can still have audio in flight.
+function finishIfReady() {
+  if (!ended || endSent || mic !== 'stopped' || !ready) return;
+  endSent = true;
+  say({ type: 'end' });
+  touch();
 }
 
 function open() {
   if (typeof WebSocket === 'undefined') {
+    drop();
     fail('This Pebble app cannot stream audio');
     return;
   }
@@ -193,13 +203,13 @@ function open() {
   try {
     mine = new WebSocket(streamUrl);
   } catch (e) {
+    drop();
     fail(UNREACHABLE);
     return;
   }
   socket = mine;
   ready = false;
-  over = false;
-  forget();
+  touch();
   var opened = false;
 
   mine.onopen = function () {
@@ -235,9 +245,7 @@ function open() {
         ready = true;
         waiting.forEach(function (data) { say({ type: 'audio', data: data }); });
         waiting = [];
-        if (endWaiting) {
-          say({ type: 'end' });
-        }
+        finishIfReady();
         break;
       case 'transcription_unavailable':
         if (!offline) {
@@ -252,14 +260,12 @@ function open() {
         pump();
         break;
       case 'done':
-        over = true;
         var result = message.deferred ? DONE_AUDIO : message.heard ? DONE_TEXT : DONE_EMPTY;
         closing = { payload: { STREAM_DONE: result }, retries: 3, flush: result === DONE_TEXT };
         pump();
         drop();
         break;
       case 'error':
-        over = true;
         fail('Phone app: ' + message.message);
         drop();
         break;
@@ -271,9 +277,6 @@ function open() {
       return;
     }
     drop();
-    if (over) {
-      return;
-    }
     if (!opened) {
       fail(UNREACHABLE);
     } else {
@@ -300,60 +303,67 @@ function toBase64(data) {
   return btoa(binary);
 }
 
-// The stream can stop and start again within one recording (a notification
-// took the screen), so a connection that is still up is carried on with.
+// The first microphone packets can beat the watch's START command.
+// Keep them in the same bounded queue used during the server handshake.
 Pebble.addEventListener('audiostreamstart', function () {
-  if (!streamUrl || !token) {
-    fail(!streamUrl ? 'Check the server URL in settings' : 'Set the bearer header in settings');
-    return;
-  }
-  if (socket && ended) {
-    // A recording that was ended and never answered; this is a new one.
-    if (ready) {
-      say({ type: 'cancel' });
-    }
-    drop();
-  }
-  if (!socket) {
-    open();
-  }
-  if (socket) {
-    touch();
-  }
+  if (endSent) return;
+  mic = 'active';
+  if (!ended) touch();
 });
 
 Pebble.addEventListener('audiostream', function (e) {
-  if (!socket || !e || !e.data) {
-    return;
-  }
-  touch();
-  var data = toBase64(e.data);
+  if (mic !== 'active' || !waiting || !e || !e.data) return;
+  if (!ended) touch();
   if (ready) {
-    say({ type: 'audio', data: data });
+    say({ type: 'audio', data: toBase64(e.data) });
   } else if (waiting.length < MAX_WAITING) {
-    waiting.push(data);
+    waiting.push(toBase64(e.data));
+  } else if (!socket) {
+    // Even START itself is late. Remember the overflow until we have an
+    // ID to report it against, rather than sending a truncated recording.
+    waiting = null;
+  } else {
+    drop();
+    fail('Phone app took too long to start. Not sent.');
   }
 });
 
+Pebble.addEventListener('audiostreamstop', function () {
+  if (mic !== 'active') return;
+  mic = 'stopped';
+  if (ended && !ready) touch();  // Waiting for the server, not the mic.
+  finishIfReady();
+});
+
 Pebble.addEventListener('appmessage', function (e) {
-  var command = e && e.payload && e.payload.STREAM_CMD;
-  if (command === CMD_END) {
-    if (!socket) {
-      fail('No connection to the phone app');
-    } else if (ready) {
-      ended = true;
-      touch();
-      say({ type: 'end' });
-    } else {
-      ended = true;
-      endWaiting = true;
-      touch();
+  var p = e && e.payload;
+  var id = p && p.STREAM_SESSION;
+  if (id !== (id | 0) || id <= 0) return;
+  if (p.STREAM_CMD === CMD_START) {
+    if (id <= lastSession) return;
+    if (socket) drop();
+    forget();
+    lastSession = session = id;
+    if (!waiting) {
+      drop();
+      fail('Recording started too late. Not sent.');
+      return;
     }
-  } else if (command === CMD_CANCEL) {
-    if (socket && ready) {
-      over = true;
-      say({ type: 'cancel' });
+    if (!streamUrl || !token) {
+      drop();
+      fail(!streamUrl ? 'Check the server URL in settings' : 'Set the bearer header in settings');
+      return;
     }
+    open();
+    return;
+  }
+  if (id !== session || !socket) return;
+  if (p.STREAM_CMD === CMD_END && !ended) {
+    ended = true;
+    touch();
+    finishIfReady();
+  } else if (p.STREAM_CMD === CMD_CANCEL) {
+    if (ready) say({ type: 'cancel' });
     forget();
     drop();
   }

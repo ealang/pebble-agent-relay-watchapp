@@ -28,6 +28,7 @@ function recording(version = 2) {
   function receive(message) { socket.onmessage({ data: JSON.stringify(message) }); }
   stream.exports.configure('http://127.0.0.1:8911/index', 'demo');
   handlers.audiostreamstart();
+  handlers.appmessage({ payload: { STREAM_CMD: 3, STREAM_SESSION: 101 } });
   socket.onopen();
   assert.equal(socket.last.version, 2);
   receive({ type: 'ready', version });
@@ -36,7 +37,8 @@ function recording(version = 2) {
     delta(text) { receive({ type: 'delta', text }); },
     retry() { retries.shift()(); },
     done(heard, deferred) {
-      handlers.appmessage({ payload: { STREAM_CMD: 1 } });
+      handlers.audiostreamstop();
+      handlers.appmessage({ payload: { STREAM_CMD: 1, STREAM_SESSION: 101 } });
       assert.equal(socket.last.type, 'end');
       receive({ type: 'done', heard, deferred });
     },

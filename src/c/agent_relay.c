@@ -15,6 +15,7 @@
 // What the watch tells the phone's JavaScript about the recording.
 #define STREAM_CMD_END 1
 #define STREAM_CMD_CANCEL 2
+#define STREAM_CMD_START 3
 // STREAM_DONE distinguishes a completed transcript from deferred audio.
 #define STREAM_DONE_EMPTY 0
 #define STREAM_DONE_TEXT 1
@@ -78,6 +79,10 @@ static bool s_laying_out;
 static bool s_stream_resume;
 static uint8_t s_stream_tries;
 static AppTimer *s_stream_timer;
+// One ID per recording, including across focus interruptions.
+static uint32_t s_session;
+static bool s_announced;
+static bool s_start_pending;
 
 static bool prv_recording(void) {
   return s_screen == ScreenConnecting || s_screen == ScreenListening;
@@ -374,22 +379,32 @@ static void prv_stream_cancel_timer(void) {
 }
 
 static void prv_stream_try(void *context);
+static AppMessageResult prv_stream_command(uint8_t command);
+static const char *prv_app_message_text(AppMessageResult result);
 
 // Tries again shortly, or reports why the stream cannot run.
-static void prv_stream_retry(const char *what, int code) {
+static void prv_stream_retry(const char *message) {
   if (s_stream_tries < STREAM_START_TRIES) {
     s_stream_tries++;
     s_stream_timer = app_timer_register(STREAM_RETRY_MS, prv_stream_try, NULL);
     return;
   }
-  static char buf[40];
-  snprintf(buf, sizeof(buf), "%s (%d)", what, code);
-  prv_fail(buf);
+  prv_fail(message);
 }
 
 static void prv_stream_started(void *context) {
   if (s_exiting || !prv_recording()) {
     return;
+  }
+  // The phone has accepted the mic, so its JavaScript is running. Don't
+  // delay capture waiting for an AppMessage round trip on launch.
+  if (!s_announced) {
+    AppMessageResult result = prv_stream_command(STREAM_CMD_START);
+    if (result != APP_MSG_OK) {
+      prv_fail(prv_app_message_text(result));
+      return;
+    }
+    s_announced = s_start_pending = true;
   }
   s_stream_tries = 0;
   prv_set_screen(ScreenListening);
@@ -405,8 +420,10 @@ static void prv_stream_stopped(MicStreamStopReason reason, void *context) {
     s_stream_resume = true;
     return;
   }
-  // The phone refuses a stream until the app's JavaScript is running.
-  prv_stream_retry("Microphone stream stopped", (int) reason);
+  // A phone refusal at startup can mean a missing grant or JS still loading.
+  prv_stream_retry(!s_announced && reason == MicStreamStopReasonPhone
+      ? "Can't start recording. Check microphone permission in the Pebble app."
+      : "Microphone interrupted. Try again.");
 }
 
 static void prv_stream_try(void *context) {
@@ -420,12 +437,10 @@ static void prv_stream_try(void *context) {
     return;
   }
   if (result == MicStreamStartErrNotForeground || result == MicStreamStartErrBusy) {
-    prv_stream_retry("Microphone busy", (int) result);
+    prv_stream_retry("Microphone busy. Try again.");
     return;
   }
-  static char buf[40];
-  snprintf(buf, sizeof(buf), "Microphone stream failed (%d)", (int) result);
-  prv_fail(buf);
+  prv_fail("Can't start the microphone. Try again.");
 }
 
 static void prv_stream_focus(bool in_focus) {
@@ -450,6 +465,8 @@ static void prv_stream_begin(void) {
     return;
   }
   prv_stream_cancel_timer();
+  s_session++;
+  s_announced = s_start_pending = false;
   s_stream_resume = false;
   s_stream_tries = 0;
   s_offline = false;
@@ -480,14 +497,15 @@ static const char *prv_app_message_text(AppMessageResult result) {
   }
 }
 
-// The watch only sends end and cancel commands. Credentials stay on the phone.
+// Credentials stay on the phone. Tag both directions, including cancellation.
 static AppMessageResult prv_stream_command(uint8_t command) {
   DictionaryIterator *out;
   AppMessageResult result = app_message_outbox_begin(&out);
   if (result != APP_MSG_OK) {
     return result;
   }
-  if (dict_write_uint8(out, MESSAGE_KEY_STREAM_CMD, command) != DICT_OK) {
+  if (dict_write_uint8(out, MESSAGE_KEY_STREAM_CMD, command) != DICT_OK ||
+      dict_write_uint32(out, MESSAGE_KEY_STREAM_SESSION, s_session) != DICT_OK) {
     return APP_MSG_BUFFER_OVERFLOW;
   }
   return app_message_outbox_send();
@@ -500,9 +518,7 @@ static void prv_answer_timeout(void *context) {
   }
 }
 
-static void prv_stream_end(void) {
-  prv_set_screen(ScreenSending);
-  prv_stream_halt();
+static void prv_send_end(void) {
   AppMessageResult result = prv_stream_command(STREAM_CMD_END);
   if (result != APP_MSG_OK) {
     prv_fail(prv_app_message_text(result));
@@ -511,14 +527,34 @@ static void prv_stream_end(void) {
   s_answer_timer = app_timer_register(SEND_TIMEOUT_MS, prv_answer_timeout, NULL);
 }
 
+static void prv_stream_end(void) {
+  prv_set_screen(ScreenSending);
+  prv_stream_halt();
+  // A quick Select can beat the start command's acknowledgement.
+  if (!s_start_pending) prv_send_end();
+}
+
+static bool prv_current_session(DictionaryIterator *iter) {
+  Tuple *id = dict_find(iter, MESSAGE_KEY_STREAM_SESSION);
+  return id && id->length == sizeof(s_session) && id->value->uint32 == s_session;
+}
+
+static void prv_outbox_sent(DictionaryIterator *iter, void *context) {
+  if (!s_exiting && s_start_pending && prv_current_session(iter)) {
+    s_start_pending = false;
+    if (s_screen == ScreenSending) prv_send_end();
+  }
+}
+
 static void prv_outbox_failed(DictionaryIterator *iter, AppMessageResult reason, void *context) {
-  if (!s_exiting && s_screen == ScreenSending) {
+  if (!s_exiting && (prv_recording() || s_screen == ScreenSending) && prv_current_session(iter)) {
     prv_fail(prv_app_message_text(reason));
   }
 }
 
 static void prv_inbox_received(DictionaryIterator *iter, void *context) {
-  if (s_exiting || !s_window || (!prv_recording() && s_screen != ScreenSending)) {
+  if (s_exiting || !s_window || (!prv_recording() && s_screen != ScreenSending) ||
+      !prv_current_session(iter)) {
     return;
   }
   Tuple *error = dict_find(iter, MESSAGE_KEY_STREAM_ERROR);
@@ -729,7 +765,13 @@ static void prv_init(void) {
   // can be tapped, as on the system screens. Needs SDK 4.33 or later.
   app_touch_navigation_enable(true);
 
+  // Seed from the clock so relaunching does not reuse the last recording ID.
+  time_t seconds;
+  uint16_t ms;
+  time_ms(&seconds, &ms);
+  s_session = 0x10000 + (((uint32_t)seconds * 1000 + ms) & 0x3fffffff);
   app_message_register_inbox_received(prv_inbox_received);
+  app_message_register_outbox_sent(prv_outbox_sent);
   app_message_register_outbox_failed(prv_outbox_failed);
   app_message_open(STREAM_CHUNK_MAX + 64, 64);
   app_focus_service_subscribe(prv_stream_focus);

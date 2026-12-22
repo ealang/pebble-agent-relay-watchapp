@@ -10,6 +10,14 @@ function phone(storage = {}) {
   const events = {};
   const messages = [];
   const sockets = [];
+  const timers = new Map();
+  let session = 100000;
+  const command = (cmd, id = session) =>
+    emit('appmessage', { payload: { STREAM_CMD: cmd, STREAM_SESSION: id } });
+  function begin() {
+    command(3, ++session);
+    return sockets.at(-1);
+  }
   const emit = (name, data) => events[name].forEach(fn => fn(data));
   vm.runInNewContext(bundle, {
     localStorage: {
@@ -29,18 +37,26 @@ function phone(storage = {}) {
       receive(message) { this.onmessage({ data: JSON.stringify(message) }); }
       close() { this.closed = true; }
     },
-    setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {},
+    setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
+    clearTimeout(fn) { timers.delete(fn); },
+    setInterval() {}, clearInterval() {},
   });
   emit('ready');
   return {
-    emit, messages, sockets,
+    emit, messages, sockets, command, begin,
+    fireTimer(ms) {
+      const fn = [...timers.keys()].find(fn => timers.get(fn) === ms);
+      assert.ok(fn, 'expected timer ' + ms);
+      timers.delete(fn);
+      fn();
+    },
     save(url, header) {
       const settings = { WEBHOOK_URL: { value: url }, WEBHOOK_TOKEN: { value: header } };
       emit('webviewclosed', { response: encodeURIComponent(JSON.stringify(settings)) });
     },
     start() {
       emit('audiostreamstart');
-      const socket = sockets.at(-1);
+      const socket = begin();
       socket.onopen();
       socket.receive({ type: 'ready', version: 2 });
       return socket;
@@ -104,7 +120,7 @@ test('saved header survives reopening and URL edits; clearing it stays cleared',
     assert.equal(socket.sent[0].token, 'demo');
     reopened.save(local, '');
     const cleared = phone(storage);
-    cleared.emit('audiostreamstart');
+    cleared.begin();
     assert.match(cleared.messages[0].STREAM_ERROR, /bearer header/);
     assert.equal(cleared.sockets.length, 0);
   }
@@ -115,7 +131,7 @@ test('invalid or remote URLs never get audio or the bearer token', () => {
     'http://127.0.0.1:8911@other.invalid', 'http://127.0.0.1:0', local + 'x', 'http://127.0.0.1:65536/index']) {
     const app = phone();
     app.save(url, 'Bearer demo');
-    app.emit('audiostreamstart');
+    app.begin();
     assert.match(app.messages[0].STREAM_ERROR, /server URL/);
     assert.equal(app.sockets.length, 0);
   }
@@ -127,7 +143,8 @@ test('record again starts at zero and ignores a late acknowledgment from the fir
   const first = app.start();
   first.receive({ type: 'delta', text: 'first' });
   app.messages.shift().ack();
-  app.emit('appmessage', { payload: { STREAM_CMD: 1 } });
+  app.emit('audiostreamstop');
+  app.command(1);
   assert.equal(first.sent.at(-1).type, 'end');
   first.receive({ type: 'done', heard: true });
   assert.equal(first.closed, true);
@@ -143,7 +160,7 @@ test('record again starts at zero and ignores a late acknowledgment from the fir
   assert.equal(piece.STREAM_OFFSET, 0);
   piece.ack();
   assert.equal(app.messages.shift().STREAM_OFFSET, 7);
-  app.emit('appmessage', { payload: { STREAM_CMD: 2 } });
+  app.command(2);
   assert.equal(second.sent.at(-1).type, 'cancel');
   assert.equal(second.closed, true);
   assert.equal(app.messages.length, 0);
@@ -158,12 +175,15 @@ test('offline recording keeps streaming, including after a focus interruption', 
   assert.equal(notice.STREAM_OFFLINE, 1);
   notice.ack();
   app.emit('audiostream', { data: 'AQI=' });
+  app.emit('audiostreamstop');
+  assert.equal(socket.sent.at(-1).type, 'audio');
   app.emit('audiostreamstart');
   app.emit('audiostream', { data: 'AwQ=' });
   socket.receive({ type: 'transcription_unavailable' });
   socket.receive({ type: 'delta', text: 'stale' });
   assert.equal(app.messages.length, 0);
-  app.emit('appmessage', { payload: { STREAM_CMD: 1 } });
+  app.emit('audiostreamstop');
+  app.command(1);
   assert.equal(app.sockets.length, 1);
   assert.deepEqual(socket.sent.slice(1), [
     { type: 'audio', data: 'AQI=' }, { type: 'audio', data: 'AwQ=' }, { type: 'end' },
@@ -185,7 +205,7 @@ test('cancel discards an offline session and ignores late acknowledgments', () =
   const socket = app.start();
   socket.receive({ type: 'transcription_unavailable' });
   const notice = app.messages.shift();
-  app.emit('appmessage', { payload: { STREAM_CMD: 2 } });
+  app.command(2);
   assert.equal(socket.sent.at(-1).type, 'cancel');
   assert.equal(socket.closed, true);
   const next = app.start();
@@ -194,4 +214,123 @@ test('cancel discards an offline session and ignores late acknowledgments', () =
   next.receive({ type: 'delta', text: 'fresh' });
   assert.equal(app.messages.length, 1);
   assert.equal(app.messages[0].STREAM_APPEND, 'fresh');
+});
+
+test('Select waits for trailing microphone audio before submitting live or deferred', () => {
+  for (const deferred of [false, true]) {
+    const app = phone();
+    app.save(local, 'Bearer demo');
+    const socket = app.start();
+    if (deferred) {
+      socket.receive({ type: 'transcription_unavailable' });
+      const notice = app.messages.shift();
+      assert.equal(notice.STREAM_SESSION, 100001);
+      notice.ack();
+    }
+    app.emit('audiostream', { data: 'AQI=' });
+    app.command(1);
+    app.emit('audiostream', { data: 'AwQ=' });
+    assert.equal(socket.sent.at(-1).type, 'audio');
+    app.emit('audiostreamstop');
+    app.command(1);
+    app.emit('audiostreamstop');
+    app.emit('audiostream', { data: 'BQY=' });
+    assert.deepEqual(socket.sent.slice(1), [
+      { type: 'audio', data: 'AQI=' }, { type: 'audio', data: 'AwQ=' }, { type: 'end' },
+    ]);
+    socket.receive({ type: 'done', heard: true, deferred });
+    assert.equal(app.messages[0].STREAM_SESSION, 100001);
+    assert.equal(app.messages[0].STREAM_DONE, deferred ? 2 : 1);
+  }
+});
+
+test('early audio, late server ready and quick Select preserve ordering', () => {
+  for (const stopFirst of [false, true]) {
+    const app = phone();
+    app.save(local, 'Bearer demo');
+    app.emit('audiostreamstart');
+    app.emit('audiostream', { data: 'AQI=' });
+    if (stopFirst) app.emit('audiostreamstop');
+    const socket = app.begin();
+    socket.onopen();
+    app.command(1);
+    if (!stopFirst) app.emit('audiostreamstop');
+    assert.equal(socket.sent.length, 1);
+    socket.receive({ type: 'ready', version: 2 });
+    assert.deepEqual(socket.sent.slice(1), [{ type: 'audio', data: 'AQI=' }, { type: 'end' }]);
+  }
+});
+
+test('a missing stop cancels with a tagged error instead of sending partial audio', () => {
+  const app = phone();
+  app.save(local, 'Bearer demo');
+  const socket = app.start();
+  app.command(1);
+  app.emit('audiostream', { data: 'AQI=' });
+  app.fireTimer(5000);
+  assert.equal(socket.closed, true);
+  assert.deepEqual(socket.sent.slice(1), [{ type: 'audio', data: 'AQI=' }, { type: 'cancel' }]);
+  assert.equal(app.messages[0].STREAM_SESSION, 100001);
+  assert.match(app.messages[0].STREAM_ERROR, /Not sent/);
+  app.emit('audiostreamstop');
+  assert.equal(socket.sent.at(-1).type, 'cancel');
+});
+
+test('stale commands and retries cannot affect a second recording', () => {
+  const app = phone();
+  app.save(local, 'Bearer demo');
+  const first = app.start();
+  first.receive({ type: 'delta', text: 'first' });
+  const preview = app.messages.shift();
+  assert.equal(preview.STREAM_SESSION, 100001);
+  preview.nack();
+  app.command(1);
+  app.command(2);
+  app.emit('audiostreamstop');
+  const second = app.begin();
+  app.emit('audiostreamstart');
+  second.onopen();
+  second.receive({ type: 'ready', version: 2 });
+  app.fireTimer(500);
+  for (const cmd of [3, 1, 2]) app.command(cmd, 100001);
+  app.command(3);
+  app.emit('appmessage', { payload: { STREAM_CMD: 1 } });
+  app.emit('audiostreamstop');
+  assert.equal(app.sockets.length, 2);
+  assert.equal(app.messages.length, 0);
+  assert.equal(second.sent.at(-1).type, 'hello');
+  second.receive({ type: 'delta', text: 'second' });
+  assert.equal(app.messages[0].STREAM_SESSION, 100002);
+  assert.equal(app.messages[0].STREAM_APPEND, 'second');
+  app.command(1);
+  assert.equal(second.sent.at(-1).type, 'end');
+});
+
+test('startup queue overflow never sends a truncated recording', () => {
+  for (const beforeStart of [false, true]) {
+    const app = phone();
+    app.save(local, 'Bearer demo');
+    app.emit('audiostreamstart');
+    if (!beforeStart) app.begin().onopen();
+    for (let i = 0; i < 101; i++) app.emit('audiostream', { data: 'AQI=' });
+    if (beforeStart) app.begin();
+    app.emit('audiostreamstop');
+    app.command(1);
+    assert.equal(app.messages[0].STREAM_SESSION, 100001);
+    assert.match(app.messages[0].STREAM_ERROR, /Not sent/);
+    assert.ok(app.sockets.every(s => s.closed && s.sent.every(m => m.type === 'hello')));
+  }
+});
+
+test('stop clears the drain deadline even when the server is still starting', () => {
+  const app = phone();
+  app.save(local, 'Bearer demo');
+  const socket = app.begin();
+  socket.onopen();
+  app.emit('audiostreamstart');
+  app.command(1);
+  app.emit('audiostreamstop');
+  app.fireTimer(15000);
+  assert.equal(socket.closed, true);
+  assert.match(app.messages[0].STREAM_ERROR, /No answer/);
 });
