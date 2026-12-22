@@ -21,6 +21,7 @@
 #define STREAM_DONE_AUDIO 2
 // Allow time for the phone to finish transcription and acknowledge the queue.
 #define SEND_TIMEOUT_MS 30000
+#define IDLE_EXIT_MS 30000
 #define FOOTER_HEIGHT 20
 #define TOP_MARGIN PBL_IF_ROUND_ELSE(STATUS_BAR_LAYER_HEIGHT, 0)
 // On round screens the footer sits this far above the bottom, where the screen
@@ -66,6 +67,7 @@ static bool s_offline;
 static bool s_exiting;
 static const GBitmap *s_bar_icons[NUM_BUTTONS];
 static AppTimer *s_answer_timer;
+static AppTimer *s_idle_timer;
 // Bytes received this recording, including any discarded to make room.
 static uint32_t s_stream_received;
 // The newest words are kept in view; off while the user has scrolled back.
@@ -79,6 +81,10 @@ static AppTimer *s_stream_timer;
 
 static bool prv_recording(void) {
   return s_screen == ScreenConnecting || s_screen == ScreenListening;
+}
+
+static bool prv_showing_result(void) {
+  return s_screen == ScreenSent || s_screen == ScreenNoSpeech;
 }
 
 static bool prv_showing_transcript(void) {
@@ -150,9 +156,35 @@ static void prv_render(void) {
   prv_update_action_bar();
 }
 
+static void prv_idle_exit(void *context) {
+  s_idle_timer = NULL;
+  if (!s_exiting && prv_showing_result()) {
+    prv_exit(false);
+  }
+}
+
+static void prv_cancel_idle(void) {
+  if (s_idle_timer) {
+    app_timer_cancel(s_idle_timer);
+    s_idle_timer = NULL;
+  }
+}
+
+// Sent (including offline Queued) and no speech close after idle time.
+// Never time out a recording or dismiss a failure.
+static void prv_restart_idle(void) {
+  if (s_idle_timer) {
+    app_timer_reschedule(s_idle_timer, IDLE_EXIT_MS);
+  } else if (!s_exiting && prv_showing_result()) {
+    s_idle_timer = app_timer_register(IDLE_EXIT_MS, prv_idle_exit, NULL);
+  }
+}
+
 static void prv_set_screen(Screen screen) {
+  prv_cancel_idle();
   s_screen = screen;
   prv_render();
+  prv_restart_idle();
 }
 
 // The launch prompt, offline notice, no-speech result and errors all use
@@ -222,6 +254,7 @@ static void prv_fail(const char *text) {
 // Touch drags and button scrolling both suspend following until the end.
 static void prv_scroll_offset_changed(ScrollLayer *scroll_layer, void *context) {
   if (!s_laying_out) {
+    prv_restart_idle();
     GPoint offset = scroll_layer_get_content_offset(scroll_layer);
     int16_t visible_h = layer_get_bounds(scroll_layer_get_layer(scroll_layer)).size.h;
     s_stream_follow = offset.y + scroll_layer_get_content_size(scroll_layer).h <= visible_h;
@@ -529,12 +562,14 @@ static void prv_inbox_received(DictionaryIterator *iter, void *context) {
 
 static void prv_up_click(ClickRecognizerRef recognizer, void *context) {
   if (prv_showing_transcript()) {
+    prv_restart_idle();
     scroll_layer_scroll_up_click_handler(recognizer, s_scroll_layer);
   }
 }
 
 static void prv_down_click(ClickRecognizerRef recognizer, void *context) {
   if (prv_showing_transcript()) {
+    prv_restart_idle();
     scroll_layer_scroll_down_click_handler(recognizer, s_scroll_layer);
   }
 }
@@ -542,13 +577,13 @@ static void prv_down_click(ClickRecognizerRef recognizer, void *context) {
 static void prv_select_click(ClickRecognizerRef recognizer, void *context) {
   if (s_screen == ScreenListening) {
     prv_stream_end();
-  } else if (s_screen == ScreenSent || s_screen == ScreenNoSpeech) {
+  } else if (prv_showing_result()) {
     prv_exit(false);
   }
 }
 
 static void prv_back_click(ClickRecognizerRef recognizer, void *context) {
-  if (s_screen == ScreenSent || s_screen == ScreenNoSpeech) {
+  if (prv_showing_result()) {
     prv_stream_begin();
     return;
   }
@@ -624,6 +659,7 @@ static void prv_window_load(Window *window) {
 
 static void prv_window_unload(Window *window) {
   s_exiting = true;
+  prv_cancel_idle();
   prv_answer_cancel();
   prv_stream_halt();
   action_bar_layer_destroy(s_action_bar);

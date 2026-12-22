@@ -27,6 +27,9 @@ in the Pebble app.
 - **Queued:** the phone has saved the recording to transcribe and send later.
   You can close with Select or start another recording with Back.
 
+**Sent**, **Queued**, and **(no speech)** close after 30 seconds of inactivity.
+Scrolling restarts the timer. Errors stay visible until dismissed.
+
 Offline recording requires a companion build that supports deferred transcription.
 Keep the watch connected to the phone until it confirms submission. This is
 not a fallback for a lost phone connection.
