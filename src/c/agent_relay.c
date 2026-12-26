@@ -1,7 +1,8 @@
 #include <pebble.h>
+#include "long_text_layer.h"
 
 #define STATUS_MAX 96
-// The watch keeps a scrollable tail of roughly 300 words; the phone has it all.
+// Review keeps the most recent part of the preview; the phone has it all.
 #define TRANSCRIPT_MAX 1800
 // How much goes at once when the oldest text has to make room, so that the
 // start of the text does not move with every new word.
@@ -24,32 +25,27 @@
 #define SEND_TIMEOUT_MS 30000
 #define IDLE_EXIT_MS 30000
 #define FOOTER_HEIGHT 20
-#define TOP_MARGIN PBL_IF_ROUND_ELSE(STATUS_BAR_LAYER_HEIGHT, 0)
 // On round screens the footer sits this far above the bottom, where the screen
 // is wide enough for its text, and the black runs on down to the edge.
 #define FOOTER_LIFT PBL_IF_ROUND_ELSE(12, 0)
-// Height of the box the transcript is measured in; comfortably more than
-// TRANSCRIPT_MAX characters can fill at the largest font on the narrowest screen.
-#define TEXT_MAX_HEIGHT 8000
+
+#define PREFIX "... "
 
 static Window *s_window;
 // Shown first when the phone launches the app; see prv_gate_push.
 static Window *s_gate_window;
 static TextLayer *s_gate_text;
 static TextLayer *s_status_layer;
-static ScrollLayer *s_scroll_layer;
-static TextLayer *s_transcript_layer;
+static TextLayer *s_live_layer;
+static Layer *s_offline_layer;
+static GDrawCommandImage *s_microphone;
 static Layer *s_footer_layer;
-// Only scroll arrows are visible; Select still sends without an icon.
-static ActionBarLayer *s_action_bar;
-static GBitmap *s_icon_up;
-static GBitmap *s_icon_down;
+static LongTextLayer *s_reader;
 
 static char s_status_text[STATUS_MAX];
 static char s_transcript[TRANSCRIPT_MAX];
-
-// One line of the chosen font, used to pad the end of the transcript.
-static int16_t s_line_height;
+static char s_preview[1024];
+static bool s_clipped;
 
 // The microphone and buttons have the same lifecycle with or without live text.
 // Only Sending accepts a completion, and only Listening can initiate a send.
@@ -66,15 +62,10 @@ static Screen s_screen;
 // Losing the live preview does not stop the microphone or end the session.
 static bool s_offline;
 static bool s_exiting;
-static const GBitmap *s_bar_icons[NUM_BUTTONS];
 static AppTimer *s_answer_timer;
 static AppTimer *s_idle_timer;
 // Bytes received this recording, including any discarded to make room.
 static uint32_t s_stream_received;
-// The newest words are kept in view; off while the user has scrolled back.
-static bool s_stream_follow;
-// The transcript is being laid out, which moves the scroll offset itself.
-static bool s_laying_out;
 // The stream is to be started again when the app regains focus.
 static bool s_stream_resume;
 static uint8_t s_stream_tries;
@@ -92,28 +83,14 @@ static bool prv_showing_result(void) {
   return s_screen == ScreenSent || s_screen == ScreenNoSpeech;
 }
 
-static bool prv_showing_transcript(void) {
-  return !s_offline && (prv_recording() || s_screen == ScreenSending || s_screen == ScreenSent);
-}
-
-// The firmware's body text font for the watch's Text Size setting, as used
-// by notifications and its own dictation screen (TextStyleFont_Body). Medium
-// is bold there too. Extra Large uses Gothic 36, which apps cannot load, so
-// it falls back to the Large font.
+// Match the Live Speech window at the user's preferred text size.
 static GFont prv_content_font(void) {
   switch (preferred_content_size()) {
-    case PreferredContentSizeSmall:
-      return fonts_get_system_font(FONT_KEY_GOTHIC_18);
-    case PreferredContentSizeMedium:
-      return fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
-    default:
-      return fonts_get_system_font(FONT_KEY_GOTHIC_28);
+    case PreferredContentSizeSmall: return fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
+    case PreferredContentSizeLarge: return fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
+    case PreferredContentSizeExtraLarge: return fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
+    default: return fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
   }
-}
-
-static int16_t prv_measure_line_height(GFont font) {
-  return graphics_text_layout_get_content_size("Ag", font, GRect(0, 0, 1000, 1000),
-                                               GTextOverflowModeWordWrap, GTextAlignmentLeft).h;
 }
 
 static void prv_exit(bool animated) {
@@ -121,44 +98,74 @@ static void prv_exit(bool animated) {
   window_stack_pop_all(animated);
 }
 
-static void prv_set_bar_icon(ButtonId button, const GBitmap *icon) {
-  if (s_bar_icons[button] == icon) {
-    return;
-  }
-  s_bar_icons[button] = icon;
-  if (icon) {
-    action_bar_layer_set_icon_animated(s_action_bar, button, icon, true);
-  } else {
-    action_bar_layer_clear_icon(s_action_bar, button);
-  }
-}
-
-static void prv_update_action_bar(void) {
-  GPoint offset = scroll_layer_get_content_offset(s_scroll_layer);
-  int16_t visible_h = layer_get_bounds(scroll_layer_get_layer(s_scroll_layer)).size.h;
-  int16_t content_h = scroll_layer_get_content_size(s_scroll_layer).h;
-  prv_set_bar_icon(BUTTON_ID_UP, offset.y < 0 ? s_icon_up : NULL);
-  prv_set_bar_icon(BUTTON_ID_DOWN, offset.y + content_h > visible_h ? s_icon_down : NULL);
-}
-
 static const char *prv_footer_text(void) {
   switch (s_screen) {
     case ScreenConnecting: return "Connecting...";
-    case ScreenListening: return "Listening";
+    case ScreenListening: return s_offline ? "Recording" : "Listening";
     case ScreenSending: return "Sending...";
     case ScreenSent: return s_offline ? "Queued" : "Sent";
     default: return NULL;
   }
 }
 
+// Adapted from Live Speech's voice_window.c. Only the current page is
+// measured. Keep the separate, bounded review history out of the layout.
+static void prv_trim_preview(void) {
+  char *body = s_preview + (s_clipped ? sizeof(PREFIX) - 1 : 0);
+  size_t n = strlen(body);
+  size_t cut = n / 3;
+  if (!cut) cut = 1;
+  while ((body[cut] & 0xc0) == 0x80) cut++;
+  for (size_t i = cut; i < n && i < cut + 24; i++) {
+    if (body[i] == ' ' || body[i] == '\n') {
+      cut = i + 1;
+      break;
+    }
+  }
+  memmove(s_preview + sizeof(PREFIX) - 1, body + cut, n - cut + 1);
+  memcpy(s_preview, PREFIX, sizeof(PREFIX) - 1);
+  s_clipped = true;
+}
+
+static void prv_layout_preview(GRect area) {
+  area = grect_inset(area, GEdgeInsets(2, 5));
+  Layer *layer = text_layer_get_layer(s_live_layer);
+  layer_set_frame(layer, area);
+  text_layer_set_size(s_live_layer, GSize(area.size.w, area.size.h + 48));
+  for (;;) {
+    text_layer_set_text(s_live_layer, s_preview);
+    if (strlen(s_preview) <= sizeof(PREFIX) + 4 ||
+        text_layer_get_content_size(s_live_layer).h <= area.size.h) break;
+    prv_trim_preview();
+  }
+  layer_set_frame(layer, area);
+}
+
 static void prv_render(void) {
-  bool review = prv_showing_transcript();
-  layer_set_hidden(text_layer_get_layer(s_status_layer), review);
-  layer_set_hidden(scroll_layer_get_layer(s_scroll_layer), !review);
-  layer_set_hidden(action_bar_layer_get_layer(s_action_bar), !review);
-  layer_set_hidden(s_footer_layer, prv_footer_text() == NULL);
+  Layer *root = window_get_root_layer(s_window);
+  GRect area = layer_get_bounds(root);
+  bool live = !s_offline && (prv_recording() || s_screen == ScreenSending);
+  bool offline_mic = s_offline && s_screen == ScreenListening;
+  layer_set_hidden(text_layer_get_layer(s_live_layer), !live);
+  layer_set_hidden(s_offline_layer, !offline_mic);
+  bool status = !prv_recording() && !live && !s_reader;
+  layer_set_hidden(text_layer_get_layer(s_status_layer), !status);
+  layer_set_hidden(s_footer_layer, !prv_footer_text());
+
+  // On round watches the system mic dome covers the center of the footer.
+  // On rectangles let the short-lived system bar give way to our own.
+  GRect clear = layer_get_unobstructed_bounds(root);
+  int height = FOOTER_HEIGHT + FOOTER_LIFT;
+  int top = PBL_IF_ROUND_ELSE(clear.size.h, area.size.h) - height;
+  layer_set_frame(s_footer_layer, GRect(0, top, area.size.w, area.size.h - top));
   layer_mark_dirty(s_footer_layer);
-  prv_update_action_bar();
+  area.size.h = top < clear.size.h ? top : clear.size.h;
+  if (live) prv_layout_preview(area);
+  if (offline_mic) layer_set_frame(s_offline_layer, area);
+}
+
+static void prv_area_changed(void *context) {
+  if (!s_exiting && s_window) prv_render();
 }
 
 static void prv_idle_exit(void *context) {
@@ -192,7 +199,7 @@ static void prv_set_screen(Screen screen) {
   prv_restart_idle();
 }
 
-// The launch prompt, offline notice, no-speech result and errors all use
+// The launch prompt, no-speech result and errors all use
 // the transcript font. Only the available area changes when there is a footer.
 static TextLayer *prv_create_status(Layer *parent, GFont font) {
   TextLayer *label = text_layer_create(layer_get_bounds(parent));
@@ -228,15 +235,15 @@ static void prv_offline(void) {
   if (s_offline) return;
   s_offline = true;
   s_transcript[0] = '\0';
-  prv_layout_status(s_status_layer, layer_get_frame(scroll_layer_get_layer(s_scroll_layer)),
-                    "Offline\n(Transcription unavailable)");
   prv_render();
 }
 
 static void prv_show_status(Screen screen, const char *text) {
   strncpy(s_status_text, text, STATUS_MAX - 1);
   s_status_text[STATUS_MAX - 1] = '\0';
-  prv_layout_status(s_status_layer, layer_get_bounds(window_get_root_layer(s_window)), s_status_text);
+  GRect area = layer_get_bounds(window_get_root_layer(s_window));
+  if (screen == ScreenSent || screen == ScreenSending) area.size.h -= FOOTER_HEIGHT + FOOTER_LIFT;
+  prv_layout_status(s_status_layer, area, s_status_text);
   prv_set_screen(screen);
 }
 
@@ -256,18 +263,19 @@ static void prv_fail(const char *text) {
   prv_show_status(ScreenFailed, text);
 }
 
-// Touch drags and button scrolling both suspend following until the end.
-static void prv_scroll_offset_changed(ScrollLayer *scroll_layer, void *context) {
-  if (!s_laying_out) {
-    prv_restart_idle();
-    GPoint offset = scroll_layer_get_content_offset(scroll_layer);
-    int16_t visible_h = layer_get_bounds(scroll_layer_get_layer(scroll_layer)).size.h;
-    s_stream_follow = offset.y + scroll_layer_get_content_size(scroll_layer).h <= visible_h;
+static void prv_offline_update(Layer *layer, GContext *ctx) {
+  GRect area = layer_get_bounds(layer);
+  GSize icon = s_microphone ? gdraw_command_image_get_bounds_size(s_microphone) : GSizeZero;
+  int top = (area.size.h - icon.h - 32) / 2;
+  graphics_context_set_text_color(ctx, GColorBlack);
+  graphics_draw_text(ctx, s_microphone ? "Offline mode" : "Recording offline",
+                     fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
+                     GRect(0, top, area.size.w, 32), GTextOverflowModeWordWrap,
+                     GTextAlignmentCenter, NULL);
+  if (s_microphone) {
+    gdraw_command_image_draw(ctx, s_microphone, GPoint((area.size.w - icon.w) / 2, top + 32));
   }
-  prv_update_action_bar();
 }
-
-// --- Transcript ---------------------------------------------------------------
 
 static void prv_footer_update(Layer *layer, GContext *ctx) {
   const char *footer = prv_footer_text();
@@ -284,43 +292,43 @@ static void prv_footer_update(Layer *layer, GContext *ctx) {
                      GTextOverflowModeFill, GTextAlignmentCenter, NULL);
 }
 
-typedef enum {
-  ScrollToStart,
-  ScrollToEnd,
-  // Where it was, as far as the new text allows.
-  ScrollKept,
-} ScrollTo;
+static void prv_click_config(void *context);
 
-// Lays out the transcript in the scrollable area.
-static void prv_layout_transcript(ScrollTo scroll_to) {
-  s_laying_out = true;
-  int16_t kept = scroll_layer_get_content_offset(s_scroll_layer).y;
-  text_layer_set_text(s_transcript_layer, s_transcript);
+static void prv_scrolled(ScrollLayer *scroll, void *context) {
+  prv_restart_idle();
+}
 
-  // The firmware measures text within the layer's current bounds, so grow the
-  // layer back to its full measuring height first; otherwise a retake that is
-  // longer than the previous transcript is clipped to the old size.
-  GRect frame = layer_get_frame(text_layer_get_layer(s_transcript_layer));
-  text_layer_set_size(s_transcript_layer, GSize(frame.size.w, TEXT_MAX_HEIGHT));
-  GSize content = text_layer_get_content_size(s_transcript_layer);
-  content.w = frame.size.w;
-  // Paging rounds the scroll range up to whole pages, so on round screens
-  // any room added under the text can tip it onto a blank extra page; the
-  // pages already keep every line whole.
-  int16_t scroll_h = frame.origin.y + content.h + PBL_IF_ROUND_ELSE(0, s_line_height / 2 + 4);
-  content.h += s_line_height / 2;  // room for the last line's descenders
-  text_layer_set_size(s_transcript_layer, content);
-  scroll_layer_set_content_size(s_scroll_layer, GSize(content.w, scroll_h));
-  int16_t visible_h = layer_get_bounds(scroll_layer_get_layer(s_scroll_layer)).size.h;
-  int16_t end = 0;
-  if (scroll_h > visible_h) {
-    // Round screens scroll by whole pages; the last one holds the end.
-    end = PBL_IF_ROUND_ELSE(-((scroll_h - 1) / visible_h) * visible_h, visible_h - scroll_h);
+static void prv_review(void) {
+  GRect frame = layer_get_bounds(window_get_root_layer(s_window));
+#ifndef PBL_ROUND
+  frame.size.h -= FOOTER_HEIGHT;
+#endif
+  // On round watches the reader's lower inset clears the footer and its
+  // full-screen frame keeps the position indicator on the circular edge.
+  if (s_transcript[0]) {
+    s_reader = long_text_layer_create(s_window, frame, NULL, s_transcript, 0);
   }
-  int16_t offset = scroll_to == ScrollToStart ? 0
-                   : scroll_to == ScrollToEnd || kept < end ? end : kept;
-  scroll_layer_set_content_offset(s_scroll_layer, GPoint(0, offset), false);
-  s_laying_out = false;
+  if (!s_reader) {
+    // Missing preview or low memory doesn't undo the phone's acceptance.
+    prv_show_status(ScreenSent, "Message accepted");
+    return;
+  }
+  ScrollLayer *scroll = long_text_layer_get_scroll_layer(s_reader);
+  scroll_layer_set_callbacks(scroll, (ScrollLayerCallbacks){
+    .click_config_provider = prv_click_config,
+    .content_offset_changed_handler = prv_scrolled,
+  });
+  scroll_layer_set_click_config_onto_window(scroll, s_window);
+  layer_remove_from_parent(s_footer_layer);
+  layer_add_child(window_get_root_layer(s_window), s_footer_layer);
+  prv_set_screen(ScreenSent);
+}
+
+static void prv_close_review(void) {
+  if (!s_reader) return;
+  window_set_click_config_provider(s_window, prv_click_config);
+  long_text_layer_destroy(s_reader);
+  s_reader = NULL;
 }
 
 // Adds to the end of the transcript, the oldest text making room.
@@ -358,7 +366,9 @@ static void prv_stream_append(const char *text, uint32_t offset) {
   text += s_stream_received - offset;
   s_stream_received = offset + length;
   prv_append_transcript(text);
-  prv_layout_transcript(s_stream_follow ? ScrollToEnd : ScrollKept);
+  size_t add = strlen(text); // at most STREAM_CHUNK_MAX
+  while (strlen(s_preview) + add >= sizeof(s_preview)) prv_trim_preview();
+  memcpy(s_preview + strlen(s_preview), text, add + 1);
   prv_render();
 }
 
@@ -470,10 +480,11 @@ static void prv_stream_begin(void) {
   s_stream_resume = false;
   s_stream_tries = 0;
   s_offline = false;
-  s_stream_follow = true;
+  prv_close_review();
+  s_preview[0] = '\0';
+  s_clipped = false;
   s_transcript[0] = '\0';
   s_stream_received = 0;
-  prv_layout_transcript(ScrollToStart);
   prv_set_screen(ScreenConnecting);
   prv_stream_try(NULL);
 }
@@ -528,7 +539,7 @@ static void prv_send_end(void) {
 }
 
 static void prv_stream_end(void) {
-  prv_set_screen(ScreenSending);
+  prv_show_status(ScreenSending, "Saving audio...");
   prv_stream_halt();
   // A quick Select can beat the start command's acknowledgement.
   if (!s_start_pending) prv_send_end();
@@ -580,35 +591,22 @@ static void prv_inbox_received(DictionaryIterator *iter, void *context) {
       case STREAM_DONE_AUDIO:
         // A timeout can cause fallback after Select, before any notice arrives.
         prv_offline();
+        prv_show_status(ScreenSent, "Saved for later");
         break;
       case STREAM_DONE_TEXT:
         s_offline = false;
+        prv_review();
         break;
       default:
         prv_fail("Unknown result from phone");
         return;
     }
     // Both results mean durable acceptance, not Telegram delivery.
-    prv_set_screen(ScreenSent);
     vibes_short_pulse();
   }
 }
 
 // --- Buttons -----------------------------------------------------------------
-
-static void prv_up_click(ClickRecognizerRef recognizer, void *context) {
-  if (prv_showing_transcript()) {
-    prv_restart_idle();
-    scroll_layer_scroll_up_click_handler(recognizer, s_scroll_layer);
-  }
-}
-
-static void prv_down_click(ClickRecognizerRef recognizer, void *context) {
-  if (prv_showing_transcript()) {
-    prv_restart_idle();
-    scroll_layer_scroll_down_click_handler(recognizer, s_scroll_layer);
-  }
-}
 
 static void prv_select_click(ClickRecognizerRef recognizer, void *context) {
   if (s_screen == ScreenListening) {
@@ -631,8 +629,6 @@ static void prv_back_click(ClickRecognizerRef recognizer, void *context) {
 }
 
 static void prv_click_config(void *context) {
-  window_single_repeating_click_subscribe(BUTTON_ID_UP, 100, prv_up_click);
-  window_single_repeating_click_subscribe(BUTTON_ID_DOWN, 100, prv_down_click);
   window_single_click_subscribe(BUTTON_ID_SELECT, prv_select_click);
   window_single_click_subscribe(BUTTON_ID_BACK, prv_back_click);
 }
@@ -643,54 +639,25 @@ static void prv_window_load(Window *window) {
   Layer *root = window_get_root_layer(window);
   GRect bounds = layer_get_bounds(root);
   GFont font = prv_content_font();
-  s_line_height = prv_measure_line_height(font);
-
   s_status_layer = prv_create_status(root, font);
-
-  // The transcript sits beside the action bar as on the firmware's dictation
-  // review: a 4 px margin, left-aligned on rectangular screens and
-  // right-aligned against the curved bar on round ones. The bar is invisible,
-  // so on rectangular screens the text runs up to just short of its icons.
-  int16_t text_w = PBL_IF_ROUND_ELSE(bounds.size.w - 8 - ACTION_BAR_WIDTH - 10,
-                                     bounds.size.w - 4 - (ACTION_BAR_WIDTH - 6));
-  // The footer keeps the same space from Connecting through Sent.
-  int16_t footer_top = bounds.size.h - FOOTER_LIFT - FOOTER_HEIGHT;
-  s_scroll_layer = scroll_layer_create(
-      GRect(0, TOP_MARGIN, bounds.size.w, footer_top - TOP_MARGIN));
-  scroll_layer_set_shadow_hidden(s_scroll_layer, true);
-  scroll_layer_set_callbacks(s_scroll_layer, (ScrollLayerCallbacks) {
-    .content_offset_changed_handler = prv_scroll_offset_changed,
-  });
-  s_transcript_layer = text_layer_create(GRect(4, -6, text_w, TEXT_MAX_HEIGHT));
-  text_layer_set_font(s_transcript_layer, font);
-  text_layer_set_background_color(s_transcript_layer, GColorClear);
-  text_layer_set_text_alignment(s_transcript_layer,
-                                PBL_IF_ROUND_ELSE(GTextAlignmentRight, GTextAlignmentLeft));
-  scroll_layer_add_child(s_scroll_layer, text_layer_get_layer(s_transcript_layer));
-  layer_set_hidden(scroll_layer_get_layer(s_scroll_layer), true);
-  layer_add_child(root, scroll_layer_get_layer(s_scroll_layer));
-#if defined(PBL_ROUND)
-  // Text flow needs the layer to be in the window hierarchy already.
-  scroll_layer_set_paging(s_scroll_layer, true);
-  text_layer_enable_screen_text_flow_and_paging(s_transcript_layer, 8);
+  s_live_layer = text_layer_create(bounds);
+  text_layer_set_font(s_live_layer, font);
+  text_layer_set_background_color(s_live_layer, GColorClear);
+  text_layer_set_text_alignment(s_live_layer, PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft));
+  layer_add_child(root, text_layer_get_layer(s_live_layer));
+#ifdef PBL_ROUND
+  text_layer_enable_screen_text_flow_and_paging(s_live_layer, 8);
 #endif
 
-  s_footer_layer = layer_create(GRect(0, footer_top, bounds.size.w, bounds.size.h - footer_top));
-  layer_set_update_proc(s_footer_layer, prv_footer_update);
-  layer_set_hidden(s_footer_layer, true);
-  layer_add_child(root, s_footer_layer);
+  s_microphone = gdraw_command_image_create_with_resource(RESOURCE_ID_MICROPHONE);
+  s_offline_layer = layer_create(bounds);
+  layer_set_update_proc(s_offline_layer, prv_offline_update);
+  layer_add_child(root, s_offline_layer);
 
-  s_icon_up = gbitmap_create_with_resource(RESOURCE_ID_ICON_UP);
-  s_icon_down = gbitmap_create_with_resource(RESOURCE_ID_ICON_DOWN);
-  s_action_bar = action_bar_layer_create();
-  action_bar_layer_set_click_config_provider(s_action_bar, prv_click_config);
-  action_bar_layer_set_icon_press_animation(s_action_bar, BUTTON_ID_UP,
-                                            ActionBarLayerIconPressAnimationMoveUp);
-  action_bar_layer_set_icon_press_animation(s_action_bar, BUTTON_ID_DOWN,
-                                            ActionBarLayerIconPressAnimationMoveDown);
-  action_bar_layer_set_background_color(s_action_bar, GColorClear);
-  action_bar_layer_add_to_window(s_action_bar, window);
-  layer_set_hidden(action_bar_layer_get_layer(s_action_bar), true);
+  s_footer_layer = layer_create(bounds);
+  layer_set_update_proc(s_footer_layer, prv_footer_update);
+  layer_add_child(root, s_footer_layer);
+  unobstructed_area_service_subscribe((UnobstructedAreaHandlers){.did_change = prv_area_changed}, NULL);
 }
 
 static void prv_window_unload(Window *window) {
@@ -698,18 +665,19 @@ static void prv_window_unload(Window *window) {
   prv_cancel_idle();
   prv_answer_cancel();
   prv_stream_halt();
-  action_bar_layer_destroy(s_action_bar);
-  gbitmap_destroy(s_icon_up);
-  gbitmap_destroy(s_icon_down);
+  unobstructed_area_service_unsubscribe();
+  prv_close_review();
   layer_destroy(s_footer_layer);
-  text_layer_destroy(s_transcript_layer);
-  scroll_layer_destroy(s_scroll_layer);
+  layer_destroy(s_offline_layer);
+  if (s_microphone) gdraw_command_image_destroy(s_microphone);
+  text_layer_destroy(s_live_layer);
   text_layer_destroy(s_status_layer);
 }
 
 // Pushes the transcript window and starts recording.
 static void prv_start(void) {
   s_window = window_create();
+  window_set_click_config_provider(s_window, prv_click_config);
   window_set_window_handlers(s_window, (WindowHandlers){
     .load = prv_window_load,
     .unload = prv_window_unload,
@@ -760,9 +728,6 @@ static void prv_gate_push(void) {
 }
 
 static void prv_init(void) {
-  // Third-party apps are left out of the firmware's touch navigation unless
-  // they ask: dragging scrolls the transcript, and the action bar's icons
-  // can be tapped, as on the system screens. Needs SDK 4.33 or later.
   app_touch_navigation_enable(true);
 
   // Seed from the clock so relaunching does not reuse the last recording ID.

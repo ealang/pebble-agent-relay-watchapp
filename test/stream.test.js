@@ -80,6 +80,27 @@ test('long previews never split a character or reset the byte offset', () => {
   assert.equal(preview, text);
 });
 
+test('a stalled watch keeps the in-flight prefix and newest preview on retry', () => {
+  const { delta, messages, retry, done } = recording();
+  delta('café');
+  const first = messages.shift();
+  delta('x'.repeat(10000) + '🌍' + 'y'.repeat(1796) + 'end');
+  first.nack();
+  retry();
+  done(true);
+  let preview = '';
+  while (messages[0].STREAM_APPEND) {
+    const piece = messages.shift();
+    assert.equal(piece.STREAM_OFFSET, Buffer.byteLength(preview));
+    preview += piece.STREAM_APPEND;
+    piece.ack();
+  }
+  assert.ok(preview.startsWith(first.STREAM_APPEND));
+  assert.ok(preview.length < 2100);
+  assert.ok(preview.endsWith(' ... ' + 'y'.repeat(1796) + 'end'));
+  assert.equal(messages.shift().STREAM_DONE, 1);
+});
+
 test('Sent follows the last preview words; silence skips pending text', () => {
   for (const heard of [true, false]) {
     const { delta, done, messages } = recording();

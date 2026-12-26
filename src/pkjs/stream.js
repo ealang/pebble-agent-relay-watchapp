@@ -21,6 +21,8 @@ var MAX_WAITING = 100;
 // The most text the watch is sent in one message, in bytes of UTF-8; its
 // inbox has room for a little more.
 var MAX_CHUNK = 240;
+// Bound unacknowledged preview text (JS code units) if the watch stalls.
+var MAX_PENDING = 8192;
 // How long before a message the watch did not take is tried again.
 var RETRY_MS = 500;
 var UNREACHABLE = 'Cannot reach the phone app. Is its server on?';
@@ -40,8 +42,8 @@ var waiting = [];      // audio that arrived before `ready`
 var pingTimer = null;
 var idleTimer = null;
 
-// Only the unacknowledged text is kept here. The byte offset counts from
-// the start of the recording, even when the watch drops its oldest words.
+// Only the unacknowledged text is kept here. Offsets count bytes of preview
+// delivered, even when the watch drops its oldest words.
 var pending = '';
 var offset = 0;
 var offline = false;   // sticky until the next recording
@@ -257,6 +259,13 @@ function open() {
       case 'delta':
         if (offline) break;
         pending += message.text;
+        if (pending.length > MAX_PENDING) {
+          // Preserve the entire possibly in-flight chunk for ACKs and retries.
+          // Only shorten the watch preview, never the companion's message.
+          var tail = pending.length - 1800;
+          if ((pending.charCodeAt(tail) & 0xfc00) === 0xdc00) tail++;
+          pending = chunk(pending).text + ' ... ' + pending.slice(tail);
+        }
         pump();
         break;
       case 'done':
