@@ -53,7 +53,7 @@ typedef enum {
   ScreenConnecting,
   ScreenListening,
   ScreenSending,
-  ScreenSent,
+  ScreenQueued,
   ScreenNoSpeech,
   ScreenFailed,
 } Screen;
@@ -80,7 +80,7 @@ static bool prv_recording(void) {
 }
 
 static bool prv_showing_result(void) {
-  return s_screen == ScreenSent || s_screen == ScreenNoSpeech;
+  return s_screen == ScreenQueued || s_screen == ScreenNoSpeech;
 }
 
 // Match the Live Speech window at the user's preferred text size.
@@ -99,11 +99,12 @@ static void prv_exit(bool animated) {
 }
 
 static const char *prv_footer_text(void) {
+  if (s_offline) return NULL;
   switch (s_screen) {
     case ScreenConnecting: return "Connecting...";
-    case ScreenListening: return s_offline ? "Recording" : "Listening";
+    case ScreenListening: return "Listening";
     case ScreenSending: return "Sending...";
-    case ScreenSent: return s_offline ? "Queued" : "Sent";
+    case ScreenQueued: return s_reader ? "Queued" : NULL;
     default: return NULL;
   }
 }
@@ -150,18 +151,20 @@ static void prv_render(void) {
   layer_set_hidden(s_offline_layer, !offline_mic);
   bool status = !prv_recording() && !live && !s_reader;
   layer_set_hidden(text_layer_get_layer(s_status_layer), !status);
-  layer_set_hidden(s_footer_layer, !prv_footer_text());
+  bool footer = prv_footer_text() != NULL;
+  layer_set_hidden(s_footer_layer, !footer);
+  GRect clear = layer_get_unobstructed_bounds(root);
+  if (offline_mic) layer_set_frame(s_offline_layer, clear);
+  if (!footer) return;
 
   // On round watches the system mic dome covers the center of the footer.
   // On rectangles let the short-lived system bar give way to our own.
-  GRect clear = layer_get_unobstructed_bounds(root);
   int height = FOOTER_HEIGHT + FOOTER_LIFT;
   int top = PBL_IF_ROUND_ELSE(clear.size.h, area.size.h) - height;
   layer_set_frame(s_footer_layer, GRect(0, top, area.size.w, area.size.h - top));
   layer_mark_dirty(s_footer_layer);
   area.size.h = top < clear.size.h ? top : clear.size.h;
   if (live) prv_layout_preview(area);
-  if (offline_mic) layer_set_frame(s_offline_layer, area);
 }
 
 static void prv_area_changed(void *context) {
@@ -182,7 +185,7 @@ static void prv_cancel_idle(void) {
   }
 }
 
-// Sent (including offline Queued) and no speech close after idle time.
+// Queued and no speech close after idle time.
 // Never time out a recording or dismiss a failure.
 static void prv_restart_idle(void) {
   if (s_idle_timer) {
@@ -199,8 +202,7 @@ static void prv_set_screen(Screen screen) {
   prv_restart_idle();
 }
 
-// The launch prompt, no-speech result and errors all use
-// the transcript font. Only the available area changes when there is a footer.
+// Center standalone messages in the full window using the transcript font.
 static TextLayer *prv_create_status(Layer *parent, GFont font) {
   TextLayer *label = text_layer_create(layer_get_bounds(parent));
   text_layer_set_font(label, font);
@@ -242,7 +244,6 @@ static void prv_show_status(Screen screen, const char *text) {
   strncpy(s_status_text, text, STATUS_MAX - 1);
   s_status_text[STATUS_MAX - 1] = '\0';
   GRect area = layer_get_bounds(window_get_root_layer(s_window));
-  if (screen == ScreenSent || screen == ScreenSending) area.size.h -= FOOTER_HEIGHT + FOOTER_LIFT;
   prv_layout_status(s_status_layer, area, s_status_text);
   prv_set_screen(screen);
 }
@@ -266,14 +267,18 @@ static void prv_fail(const char *text) {
 static void prv_offline_update(Layer *layer, GContext *ctx) {
   GRect area = layer_get_bounds(layer);
   GSize icon = s_microphone ? gdraw_command_image_get_bounds_size(s_microphone) : GSizeZero;
-  int top = (area.size.h - icon.h - 32) / 2;
+  GFont font = prv_content_font();
+  const char *title = s_microphone ? "Offline mode" : "Recording offline";
+  int height = graphics_text_layout_get_content_size(title, font, area,
+      GTextOverflowModeWordWrap, GTextAlignmentCenter).h;
+  int gap = s_microphone ? 8 : 0;
+  int top = (area.size.h - icon.h - height - gap) / 2;
   graphics_context_set_text_color(ctx, GColorBlack);
-  graphics_draw_text(ctx, s_microphone ? "Offline mode" : "Recording offline",
-                     fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
-                     GRect(0, top, area.size.w, 32), GTextOverflowModeWordWrap,
-                     GTextAlignmentCenter, NULL);
+  graphics_draw_text(ctx, title, font, GRect(0, top, area.size.w, height + 4),
+                     GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
   if (s_microphone) {
-    gdraw_command_image_draw(ctx, s_microphone, GPoint((area.size.w - icon.w) / 2, top + 32));
+    gdraw_command_image_draw(ctx, s_microphone,
+                             GPoint((area.size.w - icon.w) / 2, top + height + gap));
   }
 }
 
@@ -310,7 +315,7 @@ static void prv_review(void) {
   }
   if (!s_reader) {
     // Missing preview or low memory doesn't undo the phone's acceptance.
-    prv_show_status(ScreenSent, "Message accepted");
+    prv_show_status(ScreenQueued, "Queued");
     return;
   }
   ScrollLayer *scroll = long_text_layer_get_scroll_layer(s_reader);
@@ -321,7 +326,7 @@ static void prv_review(void) {
   scroll_layer_set_click_config_onto_window(scroll, s_window);
   layer_remove_from_parent(s_footer_layer);
   layer_add_child(window_get_root_layer(s_window), s_footer_layer);
-  prv_set_screen(ScreenSent);
+  prv_set_screen(ScreenQueued);
 }
 
 static void prv_close_review(void) {
@@ -539,7 +544,7 @@ static void prv_send_end(void) {
 }
 
 static void prv_stream_end(void) {
-  prv_show_status(ScreenSending, "Saving audio...");
+  prv_show_status(ScreenSending, "Saving...");
   prv_stream_halt();
   // A quick Select can beat the start command's acknowledgement.
   if (!s_start_pending) prv_send_end();
@@ -591,7 +596,7 @@ static void prv_inbox_received(DictionaryIterator *iter, void *context) {
       case STREAM_DONE_AUDIO:
         // A timeout can cause fallback after Select, before any notice arrives.
         prv_offline();
-        prv_show_status(ScreenSent, "Saved for later");
+        prv_show_status(ScreenQueued, "Queued");
         break;
       case STREAM_DONE_TEXT:
         s_offline = false;

@@ -18,16 +18,15 @@ in the Pebble app.
 
 - **Listening:** the live text rolls forward one screen at a time. Select
   finishes and sends; Back cancels.
-- **Offline mode:** the dictation microphone and **Recording** footer replace
-  the live preview. Keep speaking; Select submits and Back cancels.
-- **Sending:** the phone queues either the completed text or the full recording.
-- **Sent:** the phone has accepted the message for delivery, not necessarily
-  delivered it to Telegram. Scroll to review, press Select to close or Back
-  to start another recording.
-- **Queued:** the phone has saved the recording to transcribe and send later.
-  You can close with Select or start another recording with Back.
+- **Offline mode:** the microphone replaces the preview. Keep speaking;
+  Select submits and Back cancels.
+- **Sending…** or **Saving…:** wait for the phone to accept the message.
+- **Queued:** the phone has saved the text or recording for delivery, not
+  necessarily delivered it to Telegram. Scroll to review live text when
+  available. Offline recordings show just **Queued**. Select closes the app;
+  Back starts another recording.
 
-**Sent**, **Queued**, and **(no speech)** close after 30 seconds of inactivity.
+**Queued** and **(no speech)** close after 30 seconds of inactivity.
 Scrolling restarts the timer. Errors stay visible until dismissed.
 
 Offline recording requires a companion build that supports deferred transcription.
