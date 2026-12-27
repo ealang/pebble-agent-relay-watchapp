@@ -72,6 +72,8 @@ static uint8_t s_stream_tries;
 static AppTimer *s_stream_timer;
 // One ID per recording, including across focus interruptions.
 static uint32_t s_session;
+// Count accepted microphone starts, including resumes after notifications.
+static uint32_t s_stream_starts;
 static bool s_announced;
 static bool s_start_pending;
 
@@ -411,6 +413,7 @@ static void prv_stream_started(void *context) {
   if (s_exiting || !prv_recording()) {
     return;
   }
+  s_stream_starts++;
   // The phone has accepted the mic, so its JavaScript is running. Don't
   // delay capture waiting for an AppMessage round trip on launch.
   if (!s_announced) {
@@ -481,6 +484,7 @@ static void prv_stream_begin(void) {
   }
   prv_stream_cancel_timer();
   s_session++;
+  s_stream_starts = 0;
   s_announced = s_start_pending = false;
   s_stream_resume = false;
   s_stream_tries = 0;
@@ -521,7 +525,9 @@ static AppMessageResult prv_stream_command(uint8_t command) {
     return result;
   }
   if (dict_write_uint8(out, MESSAGE_KEY_STREAM_CMD, command) != DICT_OK ||
-      dict_write_uint32(out, MESSAGE_KEY_STREAM_SESSION, s_session) != DICT_OK) {
+      dict_write_uint32(out, MESSAGE_KEY_STREAM_SESSION, s_session) != DICT_OK ||
+      (command == STREAM_CMD_END &&
+       dict_write_uint32(out, MESSAGE_KEY_STREAM_STARTS, s_stream_starts) != DICT_OK)) {
     return APP_MSG_BUFFER_OVERFLOW;
   }
   return app_message_outbox_send();

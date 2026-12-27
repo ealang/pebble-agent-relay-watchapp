@@ -12,8 +12,8 @@ function phone(storage = {}) {
   const sockets = [];
   const timers = new Map();
   let session = 100000;
-  const command = (cmd, id = session) =>
-    emit('appmessage', { payload: { STREAM_CMD: cmd, STREAM_SESSION: id } });
+  const command = (cmd, id = session, starts) =>
+    emit('appmessage', { payload: { STREAM_CMD: cmd, STREAM_SESSION: id, STREAM_STARTS: starts } });
   function begin() {
     command(3, ++session);
     return sockets.at(-1);
@@ -259,6 +259,46 @@ test('early audio, late server ready and quick Select preserve ordering', () => 
     socket.receive({ type: 'ready', version: 2 });
     assert.deepEqual(socket.sent.slice(1), [{ type: 'audio', data: 'AQI=' }, { type: 'end' }]);
   }
+});
+
+test('Select overtaking resumed audio waits for every stream, live and offline', () => {
+  for (const deferred of [false, true]) {
+    const app = phone();
+    app.save(local, 'Bearer demo');
+    const socket = app.start();
+    if (deferred) socket.receive({ type: 'transcription_unavailable' });
+    app.emit('audiostream', { data: 'AQI=' });
+    app.emit('audiostreamstop');
+    app.command(1, undefined, 3);
+    for (const data of ['AwQ=', 'BQY=']) {
+      assert.equal(socket.sent.at(-1).type, 'audio');
+      app.emit('audiostreamstart');
+      app.emit('audiostream', { data });
+      assert.equal(socket.sent.at(-1).type, 'audio');
+      app.emit('audiostreamstop');
+    }
+    assert.deepEqual(socket.sent.slice(1), [
+      { type: 'audio', data: 'AQI=' }, { type: 'audio', data: 'AwQ=' },
+      { type: 'audio', data: 'BQY=' }, { type: 'end' },
+    ]);
+  }
+});
+
+test('a missing resume cancels rather than counting a previous recording', () => {
+  const app = phone();
+  app.save(local, 'Bearer demo');
+  const first = app.start();
+  app.emit('audiostreamstop');
+  app.command(1, undefined, 1);
+  first.receive({ type: 'done', heard: false });
+  app.messages.shift().ack();
+
+  const socket = app.start();
+  app.emit('audiostreamstop');
+  app.command(1, undefined, 2);
+  app.fireTimer(5000);
+  assert.deepEqual(socket.sent.slice(1), [{ type: 'cancel' }]);
+  assert.match(app.messages[0].STREAM_ERROR, /Not sent/);
 });
 
 test('a missing stop cancels with a tagged error instead of sending partial audio', () => {

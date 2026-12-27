@@ -38,6 +38,8 @@ var ready = false;     // the companion accepted the token
 var ended = false;     // Select received
 var endSent = false;   // all audio forwarded, waiting for the queue result
 var mic = 'idle';      // idle, active, or stopped (also during focus loss)
+var micStarts = 0;
+var expectedStarts = 0;
 var waiting = [];      // audio that arrived before `ready`
 var pingTimer = null;
 var idleTimer = null;
@@ -162,6 +164,7 @@ function drop() {
   ready = false;
   waiting = [];
   mic = 'idle';
+  micStarts = expectedStarts = 0;
   endSent = false;
   ended = false;
   if (old) {
@@ -173,9 +176,15 @@ function say(message) {
   socket.send(JSON.stringify(message));
 }
 
+// Select can overtake a resumed stream. An earlier notification stop
+// isn't the last stop until we've seen all the starts counted by the watch.
+function audioDrained() {
+  return mic === 'stopped' && micStarts >= expectedStarts;
+}
+
 function touch() {
   clearTimeout(idleTimer);
-  var draining = ended && mic !== 'stopped';
+  var draining = ended && !audioDrained();
   idleTimer = setTimeout(function () {
     if (socket && ready) say({ type: 'cancel' });
     var error = draining ? 'Microphone did not finish. Not sent.'
@@ -189,7 +198,7 @@ function touch() {
 // Wait for all three in any order. A stop without Select can be a
 // notification; Select without a stop can still have audio in flight.
 function finishIfReady() {
-  if (!ended || endSent || mic !== 'stopped' || !ready) return;
+  if (!ended || endSent || !audioDrained() || !ready) return;
   endSent = true;
   say({ type: 'end' });
   touch();
@@ -316,6 +325,7 @@ function toBase64(data) {
 // Keep them in the same bounded queue used during the server handshake.
 Pebble.addEventListener('audiostreamstart', function () {
   if (endSent) return;
+  micStarts++;
   mic = 'active';
   if (!ended) touch();
 });
@@ -340,7 +350,7 @@ Pebble.addEventListener('audiostream', function (e) {
 Pebble.addEventListener('audiostreamstop', function () {
   if (mic !== 'active') return;
   mic = 'stopped';
-  if (ended && !ready) touch();  // Waiting for the server, not the mic.
+  if (ended && audioDrained() && !ready) touch();  // Waiting for the server, not the mic.
   finishIfReady();
 });
 
@@ -368,6 +378,7 @@ Pebble.addEventListener('appmessage', function (e) {
   }
   if (id !== session || !socket) return;
   if (p.STREAM_CMD === CMD_END && !ended) {
+    expectedStarts = p.STREAM_STARTS || 1;
     ended = true;
     touch();
     finishIfReady();
