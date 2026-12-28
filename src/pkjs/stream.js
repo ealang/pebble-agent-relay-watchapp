@@ -12,8 +12,8 @@ var streamUrl = null;
 var token = '';
 // The companion's listener drops a connection that is silent for 5 s.
 var PING_MS = 2000;
-// Bound abandoned recordings and the wait for a queue result.
-var IDLE_MS = 15000;
+// Bound setup and submission, never recording or notification pauses.
+var RESPONSE_MS = 15000;
 // Select and the last microphone packets travel independently.
 var DRAIN_MS = 5000;
 // Audio held while the connection opens: 10 s of it.
@@ -42,7 +42,7 @@ var micStarts = 0;
 var expectedStarts = 0;
 var waiting = [];      // audio that arrived before `ready`
 var pingTimer = null;
-var idleTimer = null;
+var deadline = null;
 
 // Only the unacknowledged text is kept here. Offsets count bytes of preview
 // delivered, even when the watch drops its oldest words.
@@ -153,8 +153,8 @@ function fail(why) {
 
 function clearTimers() {
   clearInterval(pingTimer);
-  clearTimeout(idleTimer);
-  pingTimer = idleTimer = null;
+  clearTimeout(deadline);
+  pingTimer = deadline = null;
 }
 
 function drop() {
@@ -182,17 +182,18 @@ function audioDrained() {
   return mic === 'stopped' && micStarts >= expectedStarts;
 }
 
-function touch() {
-  clearTimeout(idleTimer);
+function updateDeadline() {
+  clearTimeout(deadline);
+  deadline = null;
+  if (ready && !ended) return;
   var draining = ended && !audioDrained();
-  idleTimer = setTimeout(function () {
+  deadline = setTimeout(function () {
     if (socket && ready) say({ type: 'cancel' });
     var error = draining ? 'Microphone did not finish. Not sent.'
-        : ended ? 'No answer from the phone app'
-        : socket ? 'Recording interrupted. Not sent.' : null;
+        : socket ? 'No answer from the phone app' : null;
     drop();
     if (error) fail(error);
-  }, draining ? DRAIN_MS : IDLE_MS);
+  }, draining ? DRAIN_MS : RESPONSE_MS);
 }
 
 // Wait for all three in any order. A stop without Select can be a
@@ -201,7 +202,7 @@ function finishIfReady() {
   if (!ended || endSent || !audioDrained() || !ready) return;
   endSent = true;
   say({ type: 'end' });
-  touch();
+  updateDeadline();
 }
 
 function open() {
@@ -220,7 +221,7 @@ function open() {
   }
   socket = mine;
   ready = false;
-  touch();
+  updateDeadline();
   var opened = false;
 
   mine.onopen = function () {
@@ -254,6 +255,7 @@ function open() {
           return;
         }
         ready = true;
+        if (!ended) updateDeadline();
         waiting.forEach(function (data) { say({ type: 'audio', data: data }); });
         waiting = [];
         finishIfReady();
@@ -327,12 +329,11 @@ Pebble.addEventListener('audiostreamstart', function () {
   if (endSent) return;
   micStarts++;
   mic = 'active';
-  if (!ended) touch();
+  if (!socket) updateDeadline();  // Discard early audio if START never arrives.
 });
 
 Pebble.addEventListener('audiostream', function (e) {
   if (mic !== 'active' || !waiting || !e || !e.data) return;
-  if (!ended) touch();
   if (ready) {
     say({ type: 'audio', data: toBase64(e.data) });
   } else if (waiting.length < MAX_WAITING) {
@@ -350,7 +351,7 @@ Pebble.addEventListener('audiostream', function (e) {
 Pebble.addEventListener('audiostreamstop', function () {
   if (mic !== 'active') return;
   mic = 'stopped';
-  if (ended && audioDrained() && !ready) touch();  // Waiting for the server, not the mic.
+  if (ended && audioDrained() && !ready) updateDeadline();  // Waiting for the server, not the mic.
   finishIfReady();
 });
 
@@ -380,7 +381,7 @@ Pebble.addEventListener('appmessage', function (e) {
   if (p.STREAM_CMD === CMD_END && !ended) {
     expectedStarts = p.STREAM_STARTS || 1;
     ended = true;
-    touch();
+    updateDeadline();
     finishIfReady();
   } else if (p.STREAM_CMD === CMD_CANCEL) {
     if (ready) say({ type: 'cancel' });

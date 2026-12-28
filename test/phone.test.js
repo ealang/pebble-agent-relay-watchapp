@@ -44,6 +44,7 @@ function phone(storage = {}) {
   emit('ready');
   return {
     emit, messages, sockets, command, begin,
+    pendingTimeouts() { return [...timers.values()]; },
     fireTimer(ms) {
       const fn = [...timers.keys()].find(fn => timers.get(fn) === ms);
       assert.ok(fn, 'expected timer ' + ms);
@@ -370,6 +371,45 @@ test('stop clears the drain deadline even when the server is still starting', ()
   app.emit('audiostreamstart');
   app.command(1);
   app.emit('audiostreamstop');
+  app.fireTimer(15000);
+  assert.equal(socket.closed, true);
+  assert.match(app.messages[0].STREAM_ERROR, /No answer/);
+});
+
+test('recording and notification pauses have no inactivity deadline', () => {
+  for (const offline of [false, true]) {
+    const app = phone();
+    app.save(local, 'Bearer demo');
+    const socket = app.start();
+    if (offline) {
+      socket.receive({ type: 'transcription_unavailable' });
+      app.messages.shift().ack();
+    }
+    assert.deepEqual(app.pendingTimeouts(), []);
+    app.emit('audiostream', { data: 'AQI=' });
+    assert.deepEqual(app.pendingTimeouts(), []);
+    app.emit('audiostreamstop');
+    assert.deepEqual(app.pendingTimeouts(), []);
+    app.emit('audiostreamstart');
+    assert.deepEqual(app.pendingTimeouts(), []);
+    app.emit('audiostream', { data: 'AwQ=' });
+    app.emit('audiostreamstop');
+    app.command(1);
+    assert.deepEqual(socket.sent.slice(1), [
+      { type: 'audio', data: 'AQI=' }, { type: 'audio', data: 'AwQ=' }, { type: 'end' },
+    ]);
+    assert.deepEqual(app.pendingTimeouts(), [15000]);
+    socket.receive({ type: 'done', heard: true, deferred: offline });
+    assert.deepEqual(app.pendingTimeouts(), []);
+    assert.equal(app.messages[0].STREAM_DONE, offline ? 2 : 1);
+  }
+});
+
+test('a missing phone handshake still times out', () => {
+  const app = phone();
+  app.save(local, 'Bearer demo');
+  const socket = app.begin();
+  socket.onopen();
   app.fireTimer(15000);
   assert.equal(socket.closed, true);
   assert.match(app.messages[0].STREAM_ERROR, /No answer/);
