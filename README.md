@@ -16,8 +16,8 @@ in `/index` are normalized to the base address. The watchapp uses
 the local server's `/stream` endpoint. The microphone requires permission
 in the Pebble app.
 
-- **Listening:** the live text rolls forward one screen at a time. Select
-  finishes and sends; Back cancels.
+- **Listening:** the microphone gives way to the first words, then live text
+  rolls forward one screen at a time. Select finishes and sends; Back cancels.
 - **Offline mode:** the microphone replaces the preview. Keep speaking;
   Select submits and Back cancels.
 - **Sending…** or **Saving…:** wait for the phone to accept the message.

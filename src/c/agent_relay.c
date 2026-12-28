@@ -37,7 +37,7 @@ static Window *s_gate_window;
 static TextLayer *s_gate_text;
 static TextLayer *s_status_layer;
 static TextLayer *s_live_layer;
-static Layer *s_offline_layer;
+static Layer *s_mic_layer;
 static GDrawCommandImage *s_microphone;
 static Layer *s_footer_layer;
 static LongTextLayer *s_reader;
@@ -148,25 +148,30 @@ static void prv_render(void) {
   Layer *root = window_get_root_layer(s_window);
   GRect area = layer_get_bounds(root);
   bool live = !s_offline && (prv_recording() || s_screen == ScreenSending);
-  bool offline_mic = s_offline && s_screen == ScreenListening;
-  layer_set_hidden(text_layer_get_layer(s_live_layer), !live);
-  layer_set_hidden(s_offline_layer, !offline_mic);
+  bool show_mic = s_screen == ScreenListening &&
+      (s_offline || !s_preview[strspn(s_preview, " \t\r\n")]);
+  layer_set_hidden(text_layer_get_layer(s_live_layer), !live || show_mic);
+  layer_set_hidden(s_mic_layer, !show_mic);
   bool status = !prv_recording() && !live && !s_reader;
   layer_set_hidden(text_layer_get_layer(s_status_layer), !status);
   bool footer = prv_footer_text() != NULL;
   layer_set_hidden(s_footer_layer, !footer);
   GRect clear = layer_get_unobstructed_bounds(root);
-  if (offline_mic) layer_set_frame(s_offline_layer, clear);
-  if (!footer) return;
-
-  // On round watches the system mic dome covers the center of the footer.
-  // On rectangles let the short-lived system bar give way to our own.
-  int height = FOOTER_HEIGHT + FOOTER_LIFT;
-  int top = PBL_IF_ROUND_ELSE(clear.size.h, area.size.h) - height;
-  layer_set_frame(s_footer_layer, GRect(0, top, area.size.w, area.size.h - top));
-  layer_mark_dirty(s_footer_layer);
-  area.size.h = top < clear.size.h ? top : clear.size.h;
-  if (live) prv_layout_preview(area);
+  if (footer) {
+    // On round watches the system mic dome covers the center of the footer.
+    // On rectangles let the short-lived system bar give way to our own.
+    int height = FOOTER_HEIGHT + FOOTER_LIFT;
+    int top = PBL_IF_ROUND_ELSE(clear.size.h, area.size.h) - height;
+    layer_set_frame(s_footer_layer, GRect(0, top, area.size.w, area.size.h - top));
+    layer_mark_dirty(s_footer_layer);
+    if (top < clear.size.h) clear.size.h = top;
+  }
+  if (show_mic) {
+    layer_set_frame(s_mic_layer, clear);
+    layer_mark_dirty(s_mic_layer);
+  } else if (live) {
+    prv_layout_preview(clear);
+  }
 }
 
 static void prv_area_changed(void *context) {
@@ -266,9 +271,16 @@ static void prv_fail(const char *text) {
   prv_show_status(ScreenFailed, text);
 }
 
-static void prv_offline_update(Layer *layer, GContext *ctx) {
+static void prv_mic_update(Layer *layer, GContext *ctx) {
   GRect area = layer_get_bounds(layer);
   GSize icon = s_microphone ? gdraw_command_image_get_bounds_size(s_microphone) : GSizeZero;
+  if (!s_offline) {
+    if (s_microphone) {
+      gdraw_command_image_draw(ctx, s_microphone,
+          GPoint((area.size.w - icon.w) / 2, (area.size.h - icon.h) / 2));
+    }
+    return;
+  }
   GFont font = prv_content_font();
   const char *title = s_microphone ? "Offline mode" : "Recording offline";
   int height = graphics_text_layout_get_content_size(title, font, area,
@@ -661,9 +673,9 @@ static void prv_window_load(Window *window) {
 #endif
 
   s_microphone = gdraw_command_image_create_with_resource(RESOURCE_ID_MICROPHONE);
-  s_offline_layer = layer_create(bounds);
-  layer_set_update_proc(s_offline_layer, prv_offline_update);
-  layer_add_child(root, s_offline_layer);
+  s_mic_layer = layer_create(bounds);
+  layer_set_update_proc(s_mic_layer, prv_mic_update);
+  layer_add_child(root, s_mic_layer);
 
   s_footer_layer = layer_create(bounds);
   layer_set_update_proc(s_footer_layer, prv_footer_update);
@@ -679,7 +691,7 @@ static void prv_window_unload(Window *window) {
   unobstructed_area_service_unsubscribe();
   prv_close_review();
   layer_destroy(s_footer_layer);
-  layer_destroy(s_offline_layer);
+  layer_destroy(s_mic_layer);
   if (s_microphone) gdraw_command_image_destroy(s_microphone);
   text_layer_destroy(s_live_layer);
   text_layer_destroy(s_status_layer);
