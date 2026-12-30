@@ -167,7 +167,7 @@ static void prv_render(void) {
     if (top < clear.size.h) clear.size.h = top;
   }
   if (show_mic) {
-    layer_set_frame(s_mic_layer, clear);
+    // Keep the full-screen frame even when the system banner or footer changes.
     layer_mark_dirty(s_mic_layer);
   } else if (live) {
     prv_layout_preview(clear);
@@ -274,26 +274,20 @@ static void prv_fail(const char *text) {
 static void prv_mic_update(Layer *layer, GContext *ctx) {
   GRect area = layer_get_bounds(layer);
   GSize icon = s_microphone ? gdraw_command_image_get_bounds_size(s_microphone) : GSizeZero;
-  if (!s_offline) {
-    if (s_microphone) {
-      gdraw_command_image_draw(ctx, s_microphone,
-          GPoint((area.size.w - icon.w) / 2, (area.size.h - icon.h) / 2));
-    }
-    return;
-  }
+  GPoint origin = GPoint((area.size.w - icon.w) / 2, (area.size.h - icon.h) / 2);
+  if (s_microphone) gdraw_command_image_draw(ctx, s_microphone, origin);
+  if (!s_offline) return;
+
+  // Position the label relative to the microphone, not the other way around.
   GFont font = prv_content_font();
   const char *title = s_microphone ? "Offline mode" : "Recording offline";
   int height = graphics_text_layout_get_content_size(title, font, area,
       GTextOverflowModeWordWrap, GTextAlignmentCenter).h;
-  int gap = s_microphone ? 8 : 0;
-  int top = (area.size.h - icon.h - height - gap) / 2;
+  int top = s_microphone ? origin.y - height - 8 : (area.size.h - height) / 2;
+  if (top < 0) top = 0;
   graphics_context_set_text_color(ctx, GColorBlack);
   graphics_draw_text(ctx, title, font, GRect(0, top, area.size.w, height + 4),
                      GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
-  if (s_microphone) {
-    gdraw_command_image_draw(ctx, s_microphone,
-                             GPoint((area.size.w - icon.w) / 2, top + height + gap));
-  }
 }
 
 static void prv_footer_update(Layer *layer, GContext *ctx) {
